@@ -3,26 +3,26 @@
   font-style: normal;
   font-weight: 400;
   font-display: swap;
-  src: url('instrument-serif-400.woff2') format('woff2');
+  src: url('5-instrument-serif-400.woff2') format('woff2');
 }
 @font-face {
   font-family: 'Inter';
   font-style: normal;
   font-weight: 400;
   font-display: swap;
-  src: url('inter.woff2') format('woff2');
+  src: url('6-inter.woff2') format('woff2');
 }
 @font-face {
   font-family: 'Inter';
   font-style: normal;
   font-weight: 500;
   font-display: swap;
-  src: url('inter.woff2') format('woff2');
+  src: url('6-inter.woff2') format('woff2');
 }
 @font-face {
   font-family: 'Inter';
   font-style: normal;
   font-weight: 600;
   font-display: swap;
-  src: url('inter.woff2') format('woff2');
+  src: url('6-inter.woff2') format('woff2');
 }
