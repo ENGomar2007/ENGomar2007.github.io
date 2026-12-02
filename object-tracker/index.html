@@ -81,6 +81,12 @@ body { padding: 12px 12px 32px; max-width: 860px; margin: 0 auto; }
   object-fit: contain;
 }
 
+/* الكاميرا الأمامية بتتعكس زي المرايا عشان تبقى مألوفة للسيلفي.
+   الكانفس بيتعكس معاها بنفس المقدار من الجافاسكريبت، فالصناديق تفضل مظبوطة. */
+.stage video.mirrored {
+  transform: scaleX(-1);
+}
+
 /* الكانفس مكانه ومقاسه بيتحسبوا في الجافاسكريبت بالظبط فوق الفيديو المعروض،
    فمينفعش نثبته هنا بـ inset/width/height */
 .stage canvas {
@@ -250,6 +256,7 @@ input[type="range"] {
     <div class="row">
       <button id="btn-camera" class="primary">شغّل الكاميرا</button>
       <button id="btn-stop" class="ghost" disabled>إيقاف</button>
+      <button id="btn-flip" class="ghost" disabled>قلّب الكاميرا</button>
       <label class="file-btn ghost">
         صورة أو فيديو من الجهاز
         <input id="file-input" type="file" accept="image/*,video/*" hidden />
@@ -1136,6 +1143,7 @@ window.LABELS_AR = {
     modelState: $('model-state'),
     btnCamera: $('btn-camera'),
     btnStop: $('btn-stop'),
+    btnFlip: $('btn-flip'),
     fileInput: $('file-input'),
     urlInput: $('url-input'),
     btnUrl: $('btn-url'),
@@ -1165,6 +1173,23 @@ window.LABELS_AR = {
 
   const ctx = el.overlay.getContext('2d');
 
+  /* هل الكانفس معكوس دلوقتي (كاميرا أمامية)؟ بتتحدد كل مرة في draw() */
+  let mirroredNow = false;
+
+  /* كتابة نص مقروء حتى لو الكانفس معكوس: بنعكس حوالين نقطة الارتكاز،
+     وبنقلب المحاذاة عشان النص يفضل جوه المستطيل بتاعه */
+  function drawText(text, x, y) {
+    if (!mirroredNow) { ctx.fillText(text, x, y); return; }
+    const a = ctx.textAlign;
+    ctx.textAlign = a === 'right' ? 'left' : a === 'left' ? 'right' : a;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(-1, 1);
+    ctx.fillText(text, 0, 0);
+    ctx.restore();
+    ctx.textAlign = a;
+  }
+
   /* كانفس صغير بنصغّر بيه الصورة قبل الموديل (الموديل شغال على 300×300) */
   const DETECT_SIZE = 300;
   const detectCanvas = document.createElement('canvas');
@@ -1178,6 +1203,8 @@ window.LABELS_AR = {
     source: null,      // العنصر اللي الموديل بيكشف عليه (فيديو أو صورة)
     kind: null,        // 'video' أو 'image'
     stream: null,      // ستريم الكاميرا
+    facing: localStorage.getItem('ot-facing') || 'environment',  // الكاميرا الحالية
+    userFlip: localStorage.getItem('ot-facing-manual') === '1',  // المستخدم اختارها بإيده؟
     running: false,
     rafId: 0,
     busy: false,       // عشان منشغّلش كشفين فوق بعض
@@ -1622,8 +1649,11 @@ window.LABELS_AR = {
       el.overlay.height = ch;
     }
 
-    /* بنرسم بإحداثيات الفيديو نفسه، والتحويل ده بيحوّلها لمكان العرض على الشاشة */
-    ctx.setTransform(cw / vw, 0, 0, ch / vh, 0, 0);
+    /* بنرسم بإحداثيات الفيديو نفسه، والتحويل ده بيحوّلها لمكان العرض على الشاشة.
+       لو الكاميرا أمامية، الفيديو معكوس بالـ CSS فبنعكس الكانفس بنفس المقدار،
+       والنص بيتصلح لوحده في drawText عشان العربي ميطلعش مقلوب. */
+    mirroredNow = !!(state.stream && state.facing === 'user');
+    ctx.setTransform(mirroredNow ? -cw / vw : cw / vw, 0, 0, ch / vh, mirroredNow ? cw : 0, 0);
     ctx.clearRect(0, 0, vw, vh);
 
     const scale = Math.max(1, vw / 720);   // عشان الخط يبان على الشاشات الكبيرة
@@ -1701,7 +1731,7 @@ window.LABELS_AR = {
       ctx.fillStyle = color;
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
-      ctx.fillText(text, x + tw - 6 * scale, ty + th / 2);
+      drawText(text, x + tw - 6 * scale, ty + th / 2);
     }
 
     /* ---------- الإيد: نقاط خفيفة + عدد الصوابع + الإيماءة ---------- */
@@ -1779,7 +1809,7 @@ window.LABELS_AR = {
     ctx.fillStyle = color;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, x + tw / 2, y + th / 2);
+    drawText(text, x + tw / 2, y + th / 2);
   }
 
   /* ---------- تشغيل الكاميرا ---------- */
@@ -1793,7 +1823,7 @@ window.LABELS_AR = {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: {
-          facingMode: { ideal: 'environment' },   // الكاميرا الخلفية
+          facingMode: { ideal: state.facing },   // الخلفية افتراضيًا، الأمامية لو اتقلبت
           width: { ideal: 1280 },
           height: { ideal: 720 }
         }
@@ -1802,12 +1832,33 @@ window.LABELS_AR = {
       el.video.srcObject = stream;
       el.video.hidden = false;
       el.photo.hidden = true;
+      /* الأمامية تتعكس زي المرايا، والكانفس بيتعكس معاها في draw() */
+      el.video.classList.toggle('mirrored', state.facing === 'user');
       await el.video.play();
       useSource(el.video, 'video');
+      el.btnFlip.disabled = false;
     } catch (err) {
       console.error(err);
       showHint('مش قادر أفتح الكاميرا: ' + err.message + '\nجرّب صورة أو فيديو من الجهاز.');
     }
+  }
+
+  /* قلب الكاميرا بين الخلفية والأمامية */
+  function flipCamera() {
+    state.facing = state.facing === 'environment' ? 'user' : 'environment';
+    state.userFlip = true;
+    /* اختيار المستخدم بيتفتكر للمرة الجاية */
+    try {
+      localStorage.setItem('ot-facing', state.facing);
+      localStorage.setItem('ot-facing-manual', '1');
+    } catch (e) {}
+    startCamera();
+  }
+
+  /* قلب تلقائي حسب الوضع (مش بيسجّل نفسه كاختيار المستخدم) */
+  function autoFace(facing) {
+    state.facing = facing;
+    startCamera();
   }
 
   /* ---------- تشغيل مصدر (فيديو أو صورة) ---------- */
@@ -1881,6 +1932,7 @@ window.LABELS_AR = {
     }
     try { el.video.pause(); } catch (e) {}
     el.video.srcObject = null;
+    el.video.classList.remove('mirrored');
 
     state.source = null;
     state.lastTracks = [];
@@ -1892,6 +1944,7 @@ window.LABELS_AR = {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, el.overlay.width, el.overlay.height);
     el.btnStop.disabled = true;
+    el.btnFlip.disabled = true;
     el.stNow.textContent = '0';
     el.stFps.textContent = '0';
     state.imageDone = false;
@@ -1899,6 +1952,7 @@ window.LABELS_AR = {
 
   /* ---------- ربط الأزرار ---------- */
   el.btnCamera.addEventListener('click', startCamera);
+  el.btnFlip.addEventListener('click', flipCamera);
   el.btnStop.addEventListener('click', function () {
     stop();
     showHint('اتوقف. شغّل الكاميرا تاني أو اختار حاجة تانية.');
@@ -1925,6 +1979,11 @@ window.LABELS_AR = {
   el.optFaceHand.addEventListener('change', function () {
     if (el.optFaceHand.checked) {
       ensureFaceHand();
+      /* الوش والإيد حاجة سيلفي: لو الكاميرا الخلفية شغالة والمستخدم مختارهاش
+         بإيده، نقلب للأمامية لوحدنا عشان يشوف نفسه. */
+      if (state.stream && state.facing !== 'user' && !state.userFlip) {
+        autoFace('user');
+      }
     } else {
       state.face = null;
       state.hands = null;
@@ -1933,6 +1992,10 @@ window.LABELS_AR = {
       updateReadout();
       setFhState('متوقف');
       if (state.lastTracks) draw(state.lastTracks);
+      /* رجّع الخلفية لو إحنا اللي قلبنا أمامية بسبب الوضع ده */
+      if (state.stream && state.facing === 'user' && !state.userFlip) {
+        autoFace('environment');
+      }
     }
   });
 
