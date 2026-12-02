@@ -237,6 +237,15 @@ input[type="range"] {
       <input id="url-input" type="url" inputmode="url" placeholder="لينك صورة أو فيديو (اختياري)" />
       <button id="btn-url" class="ghost">شغّل اللينك</button>
     </div>
+      <label class="row" for="mode" style="display:flex;gap:8px;align-items:center;margin:10px 0">
+        <span style="min-width:96px">وضع الكشف</span>
+        <select id="mode" style="flex:1;padding:8px;border-radius:8px">
+          <option value="fast" selected>سريع وخفيف (أسرع، بيشوف القريب)</option>
+          <option value="balanced">متوازن (بيشوف الأبعد، أول تحميل أبطأ)</option>
+          <option value="max">أقصى دقة (للأجسام البعيدة جدًا)</option>
+        </select>
+      </label>
+
 
     <details class="settings" open>
       <summary>الإعدادات (جرّب تغيّرها وشوف الفرق)</summary>
@@ -277,6 +286,8 @@ input[type="range"] {
     <p class="fh-state" id="fh-state"></p>
 
     <div class="stats">
+      <span>الوضع: <b id="st-mode">سريع</b></span>
+      <span>زمن الكشف: <b id="st-pass">-</b></span>
       <span>كشف/ثانية: <b id="st-fps">0</b></span>
       <span>أجسام دلوقتي: <b id="st-now">0</b></span>
       <span>إجمالي الأرقام: <b id="st-total">0</b></span>
@@ -502,6 +513,28 @@ window.LABELS_AR = {
 
       /* (6) اللي بنرجعه: تتبعات اتأكدت وظهرت في الفريم ده */
       return this.tracks.filter(function (tr) { return tr.confirmed && tr.matched; });
+    }
+
+    /* ==========================================================
+       خطوة توقّع بين كشف وكشف: بتحرّك الصناديق بالسرعة الأخيرة
+       من غير ما نستنى الموديل. دي اللي بتخلّي الرسم ناعم والموديل
+       بيشتغل كل كام فريم بس.
+       ========================================================== */
+    predict() {
+      const out = [];
+      for (let i = 0; i < this.tracks.length; i++) {
+        const t = this.tracks[i];
+        if (!t.confirmed) continue;
+        if (t.velocity && (t.velocity[0] !== 0 || t.velocity[1] !== 0)) {
+          t.box = [t.box[0] + t.velocity[0], t.box[1] + t.velocity[1], t.box[2], t.box[3]];
+          t.predicted = t.box.slice();
+          const c = center(t.box);
+          t.trail.push({ x: c[0], y: c[1] });
+          if (t.trail.length > this.trailLength) t.trail.shift();
+        }
+        out.push(t);
+      }
+      return out;
     }
 
     /* تحديث تتبع موجود بكشف جديد */
@@ -779,6 +812,181 @@ window.LABELS_AR = {
 </script>
 <script>
 /* ============================================================
+   yolo.js — كاشف أقوى (YOLOv8n) للأجسام البعيدة
+   ------------------------------------------------------------
+   الموديل القديم (COCO-SSD) بيصغّر الصورة لـ300×300، فالناس البعيدة
+   بتختفي. ده بيشتغل على 640 (أو 480) وبيلاقي الأبعد بكتير.
+
+   بيتحمّل بس لما المستخدم يختار الوضع الدقيق، عشان الصفحة تفضل
+   خفيفة في الاستخدام العادي (الموديل 12.8 ميجا + محرك onnxruntime).
+   ============================================================ */
+(function (global) {
+  'use strict';
+
+  const ORT_URL = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.0/dist/ort.min.js';
+  const ORT_WASM_DIR = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.0/dist/';
+  const MODEL_URL = 'https://huggingface.co/webml/yolov8n/resolve/main/onnx/yolov8n.onnx';
+
+  /* أسماء كلاسات COCO بنفس الترتيب اللي الموديل بيطلع بيه */
+  const COCO = ['person','bicycle','car','motorcycle','airplane','bus','train','truck','boat',
+    'traffic light','fire hydrant','stop sign','parking meter','bench','bird','cat','dog','horse',
+    'sheep','cow','elephant','bear','zebra','giraffe','backpack','umbrella','handbag','tie',
+    'suitcase','frisbee','skis','snowboard','sports ball','kite','baseball bat','baseball glove',
+    'skateboard','surfboard','tennis racket','bottle','wine glass','cup','fork','knife','spoon',
+    'bowl','banana','apple','sandwich','orange','broccoli','carrot','hot dog','pizza','donut',
+    'cake','chair','couch','potted plant','bed','dining table','toilet','tv','laptop','mouse',
+    'remote','keyboard','cell phone','microwave','oven','toaster','sink','refrigerator','book',
+    'clock','vase','scissors','teddy bear','hair drier','toothbrush'];
+
+  let ortPromise = null;
+
+  /* تحميل onnxruntime مرة واحدة بس، من CDN */
+  function loadOrt() {
+    if (ortPromise) return ortPromise;
+    ortPromise = new Promise(function (resolve, reject) {
+      if (global.ort) { resolve(global.ort); return; }
+      const s = document.createElement('script');
+      s.src = ORT_URL;
+      s.onload = function () {
+        global.ort.env.wasm.wasmPaths = ORT_WASM_DIR;
+        resolve(global.ort);
+      };
+      s.onerror = function () { reject(new Error('محرك onnxruntime مش راضي يتحمّل')); };
+      document.head.appendChild(s);
+    });
+    return ortPromise;
+  }
+
+  function iouBox(a, b) {
+    const x1 = Math.max(a[0], b[0]), y1 = Math.max(a[1], b[1]);
+    const x2 = Math.min(a[0] + a[2], b[0] + b[2]);
+    const y2 = Math.min(a[1] + a[3], b[1] + b[3]);
+    const w = x2 - x1, h = y2 - y1;
+    if (w <= 0 || h <= 0) return 0;
+    const inter = w * h;
+    return inter / (a[2] * a[3] + b[2] * b[3] - inter);
+  }
+
+  class YoloDetector {
+    constructor() {
+      this.session = null;
+      this.size = 640;
+      this.ready = false;
+      this.inputName = 'images';
+      this.canvas = document.createElement('canvas');
+      this.ctx = this.canvas.getContext('2d', { willReadFrequently: true });
+    }
+
+    async load(size, onNote) {
+      const ort = await loadOrt();
+      this.size = size || 640;
+      this.canvas.width = this.size;
+      this.canvas.height = this.size;
+
+      /* الترتيب: WebGL الأول، وبعده wasm بالخيوط لو الصفحة بتسمح،
+         وبعده wasm عادي. لو كله فشل، آخر محاولة من غير أي تحديد. */
+      const tries = [['webgl'], ['wasm'], []];
+      let lastErr = null;
+      for (let i = 0; i < tries.length; i++) {
+        try {
+          if (onNote) onNote('بيحمّل موديل الدقة العالية…');
+          const resp = await fetch(MODEL_URL);
+          if (!resp.ok) throw new Error('تحميل الموديل فشل: ' + resp.status);
+          const buf = await resp.arrayBuffer();
+          this.session = await ort.InferenceSession.create(buf, {
+            executionProviders: tries[i].length ? tries[i] : undefined
+          });
+          this.inputName = this.session.inputNames[0];
+          this.provider = tries[i].length ? tries[i][0] : 'default';
+          this.ready = true;
+          return this;
+        } catch (err) {
+          lastErr = err;
+          this.session = null;
+        }
+      }
+      throw lastErr || new Error('موديل YOLO مش راضي يتحمّل');
+    }
+
+    /* بنحط الصورة في مربع size×size مع حفاظ على النسبة (letterbox) */
+    _letterbox(src, sw, sh) {
+      const S = this.size;
+      const scale = Math.min(S / sw, S / sh);
+      const w = Math.round(sw * scale), h = Math.round(sh * scale);
+      const px = Math.floor((S - w) / 2), py = Math.floor((S - h) / 2);
+      this.ctx.fillStyle = '#727272';
+      this.ctx.fillRect(0, 0, S, S);
+      this.ctx.drawImage(src, px, py, w, h);
+      return { scale: scale, px: px, py: py };
+    }
+
+    async detect(src, maxBoxes, minScore) {
+      const sw = src.videoWidth || src.naturalWidth || src.width;
+      const sh = src.videoHeight || src.naturalHeight || src.height;
+      const meta = this._letterbox(src, sw, sh);
+
+      const img = this.ctx.getImageData(0, 0, this.size, this.size).data;
+      const S = this.size, area = S * S;
+      const data = new Float32Array(3 * area);
+      for (let i = 0, p = 0; i < area; i++, p += 4) {
+        data[i] = img[p] / 255;
+        data[i + area] = img[p + 1] / 255;
+        data[i + 2 * area] = img[p + 2] / 255;
+      }
+
+      const ort = global.ort;
+      const tensor = new ort.Tensor('float32', data, [1, 3, S, S]);
+      const feeds = {};
+      feeds[this.inputName] = tensor;
+      const out = await this.session.run(feeds);
+      const first = out[this.session.outputNames[0]];
+      const dims = first.dims;            // [1, 84, N]
+      const n = dims[2], stride = dims[1];
+      const v = first.data;
+
+      const cands = [];
+      for (let i = 0; i < n; i++) {
+        let best = 0, bestK = -1;
+        for (let c = 4; c < stride; c++) {
+          const s = v[c * n + i];
+          if (s > best) { best = s; bestK = c - 4; }
+        }
+        if (best < minScore) continue;
+        const cx = v[i], cy = v[n + i], w = v[2 * n + i], h = v[3 * n + i];
+        cands.push({
+          class: COCO[bestK] || ('class' + bestK),
+          score: best,
+          bbox: [
+            (cx - w / 2 - meta.px) / meta.scale,
+            (cy - h / 2 - meta.py) / meta.scale,
+            w / meta.scale,
+            h / meta.scale
+          ]
+        });
+      }
+
+      /* NMS: نشيل الصناديق المكررة على نفس الجسم */
+      cands.sort(function (a, b) { return b.score - a.score; });
+      const keep = [];
+      for (let i = 0; i < cands.length; i++) {
+        let ok = true;
+        for (let j = 0; j < keep.length; j++) {
+          if (keep[j].class === cands[i].class && iouBox(keep[j].bbox, cands[i].bbox) > 0.45) { ok = false; break; }
+        }
+        if (ok) keep.push(cands[i]);
+        if (keep.length >= maxBoxes) break;
+      }
+      return keep;
+    }
+  }
+
+  global.YoloDetector = YoloDetector;
+  global.COCO_CLASSES = COCO;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ============================================================
    app.js — الجزء اللي بيشغّل الكاميرا، وينادي الموديل، ويرسم
    ------------------------------------------------------------
    الترتيب:
@@ -817,6 +1025,9 @@ window.LABELS_AR = {
     stNow: $('st-now'),
     stTotal: $('st-total'),
     stBackend: $('st-backend'),
+    mode: $('mode'),
+    stMode: $('st-mode'),
+    stPass: $('st-pass'),
     stFrames: $('st-frames'),
     stLast: $('st-last'),
     stErr: $('st-err'),
@@ -854,7 +1065,12 @@ window.LABELS_AR = {
     zeroStreak: 0,      // كام فريم ورا بعض من غير أي كشف
     autoFellBack: false,// حوّلنا للمعالج تلقائيًا؟
     imageDone: false,   // الصورة الثابتة بتتكشف مرة واحدة
-    lastErr: null
+    lastErr: null,
+    mode: 'fast',       // fast = COCO خفيف | balanced/max = YOLO
+    detectorKind: 'coco',
+    yolo: null,
+    passMs: 0,
+    adaptiveEvery: 0
   };
 
   /* ---------- المتتبّع ---------- */
@@ -928,6 +1144,50 @@ window.LABELS_AR = {
       setModelState('فشل تحميل الموديل', 'err');
       noteError('تحميل الموديل: ' + err.message);
       showHint('الموديل مش قادر يتحمّل من الإنترنت. اتأكد إن النت شغّال وإن الصفحة مفتوحة بـ https، وبعدين اعمل تحديث للصفحة.');
+    }
+  }
+
+  /* ---------- وضع الكشف: سريع (COCO) أو دقيق (YOLO) ---------- */
+  async function setMode(mode) {
+    state.mode = mode;
+    state.detectorKind = (mode === 'fast') ? 'coco' : 'yolo';
+    state.imageDone = false;
+    state.lastDetect = 0;
+    state.frames = 0;
+    state.passMs = 0;
+    state.adaptiveEvery = 0;
+    if (el.stMode) el.stMode.textContent = mode === 'fast' ? 'سريع' : (mode === 'max' ? 'أقصى دقة' : 'متوازن');
+
+    if (state.detectorKind === 'coco') {
+      if (!state.model) await loadModel();
+      el.stBackend.textContent = tf.getBackend();
+      return;
+    }
+
+    /* موديل YOLOv8n ده متدرّب على 640 ثابت، مش بيقبل أي مقاس تاني */
+    const size = 640;
+    if (state.yolo && state.yolo.ready && state.yolo.size === size) {
+      el.stBackend.textContent = 'yolo' + size + '/' + state.yolo.provider;
+      return;
+    }
+    if (!window.YoloDetector) { noteError('موديل الدقة العالية مش موجود في الصفحة'); return; }
+    setModelState('بيحمّل موديل الدقة العالية…');
+    showHint('الوضع الدقيق بيحمّل موديل أكبر (حوالي 13 ميجا) أول مرة بس. استنى شوية…');
+    state.yolo = new YoloDetector();
+    try {
+      await state.yolo.load(size, setModelState);
+      setModelState('موديل الدقة العالية جاهز ✓ (' + state.yolo.provider + ')', 'ok');
+      hideHint();
+      el.stBackend.textContent = 'yolo' + size + '/' + state.yolo.provider;
+    } catch (err) {
+      console.error(err);
+      noteError('YOLO: ' + err.message);
+      setModelState('موديل الدقة العالية مش راضي يتحمّل', 'err');
+      showHint('موديل الدقة العالية مش راضي يتحمّل (النت أو حجم الملف). رجعت للوضع السريع.');
+      state.mode = 'fast';
+      state.detectorKind = 'coco';
+      if (el.mode) el.mode.value = 'fast';
+      if (el.stMode) el.stMode.textContent = 'سريع';
     }
   }
 
@@ -1009,7 +1269,13 @@ window.LABELS_AR = {
 
     if (state.kind === 'image' && state.imageDone) return;   // الصورة بتتكشف مرة واحدة
 
-    const every = parseInt(el.interval.value, 10);
+    if (state.kind === 'video' && state.tracker) {
+      const moved = state.tracker.predict();
+      if (moved.length) draw(moved);
+    }
+
+    const base = parseInt(el.interval.value, 10);
+    const every = Math.max(base, state.adaptiveEvery || 0);
     if (ts - state.lastDetect < every) return;
     state.lastDetect = ts;
 
@@ -1023,24 +1289,27 @@ window.LABELS_AR = {
       /* الموديل بياخد صورة 300×300 وبيرجّع الإحداثيات في المساحة دي،
          مش في بكسل الصورة الأصلية. فبنصغّر الصورة بنفسنا لـ300×300
          وبعدين نكبّر الصناديق على مقاس الصورة الحقيقي. */
-      const vw0 = state.source.videoWidth || state.source.naturalWidth || state.source.width;
-      const vh0 = state.source.videoHeight || state.source.naturalHeight || state.source.height;
-      if (!vw0 || !vh0) { state.busy = false; return; }
-      dctx.drawImage(state.source, 0, 0, DETECT_SIZE, DETECT_SIZE);
+      const maxBoxes = parseInt(el.maxBoxes.value, 10);
+      const minScore = parseFloat(el.minScore.value);
+      let boxes;
 
-      const raw = await state.model.detect(
-        detectCanvas,
-        parseInt(el.maxBoxes.value, 10),
-        parseFloat(el.minScore.value)
-      );
-      const kx = vw0 / DETECT_SIZE, ky = vh0 / DETECT_SIZE;
-      const boxes = raw.map(function (r) {
-        return {
-          class: r.class,
-          score: r.score,
-          bbox: [r.bbox[0] * kx, r.bbox[1] * ky, r.bbox[2] * kx, r.bbox[3] * ky]
-        };
-      });
+      if (state.detectorKind === 'yolo' && state.yolo && state.yolo.ready) {
+        boxes = await state.yolo.detect(state.source, maxBoxes, minScore);
+      } else {
+        const vw0 = state.source.videoWidth || state.source.naturalWidth || state.source.width;
+        const vh0 = state.source.videoHeight || state.source.naturalHeight || state.source.height;
+        if (!vw0 || !vh0) { state.busy = false; return; }
+        dctx.drawImage(state.source, 0, 0, DETECT_SIZE, DETECT_SIZE);
+        const raw = await state.model.detect(detectCanvas, maxBoxes, minScore);
+        const kx = vw0 / DETECT_SIZE, ky = vh0 / DETECT_SIZE;
+        boxes = raw.map(function (r) {
+          return {
+            class: r.class,
+            score: r.score,
+            bbox: [r.bbox[0] * kx, r.bbox[1] * ky, r.bbox[2] * kx, r.bbox[3] * ky]
+          };
+        });
+      }
 
       const tracks = state.tracker.update(boxes);
       state.lastTracks = tracks;
@@ -1066,7 +1335,12 @@ window.LABELS_AR = {
       }
 
       const dt = performance.now() - t0;
-      const inst = 1000 / dt;
+      state.passMs = dt;
+      /* في الوضع المتوازن بنبطّأ الكشف شوية عشان البطارية،
+         وفي وضع أقصى دقة بنسيب الجهاز يجري على قد ما يقدر. */
+      const floor = (state.mode === 'balanced') ? 500 : 150;
+      state.adaptiveEvery = Math.min(1500, Math.max(floor, dt * 4));
+      const inst = 1000 / Math.max(dt, state.adaptiveEvery);
       state.fps = state.fps ? state.fps * 0.8 + inst * 0.2 : inst;
       updateStats(tracks.length);
     } catch (err) {
@@ -1085,6 +1359,7 @@ window.LABELS_AR = {
     el.stTotal.textContent = state.tracker ? state.tracker.nextId - 1 : 0;
     if (el.stFrames) el.stFrames.textContent = state.frames;
     if (el.stLast) el.stLast.textContent = state.lastCount;
+    if (el.stPass) el.stPass.textContent = state.passMs ? Math.round(state.passMs) + ' ms' : '-';
   }
 
   /* ---------- الرسم ---------- */
@@ -1424,6 +1699,12 @@ window.LABELS_AR = {
     else playImageUrl(url);
   });
 
+  if (el.mode) el.mode.addEventListener('change', function () {
+    setMode(el.mode.value).then(function () {
+      if (state.source) { state.imageDone = false; state.lastDetect = 0; }
+    });
+  });
+
   el.optFaceHand.addEventListener('change', function () {
     if (el.optFaceHand.checked) {
       ensureFaceHand();
@@ -1471,6 +1752,7 @@ window.LABELS_AR = {
     playImageUrl: playImageUrl,
     setBackend: setBackend,
     autoFallback: autoFallback,
+    setMode: setMode,
     redetect: redetect,
     debugTracks: function () {
       return state.tracker.tracks.map(function (t) {
