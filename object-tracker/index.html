@@ -293,7 +293,8 @@ input[type="range"] {
       <label class="row" for="mode" style="display:flex;gap:8px;align-items:center;margin:10px 0">
         <span style="min-width:96px">وضع الكشف</span>
         <select id="mode" style="flex:1;padding:8px;border-radius:8px">
-          <option value="fast" selected>سريع وخفيف (أسرع، بيشوف القريب)</option>
+          <option value="lite" selected>خفيف جدًا (الافتراضي، حوالي 5 ميجا)</option>
+          <option value="fast">سريع TensorFlow.js (حوالي 19 ميجا)</option>
           <option value="balanced">متوازن (بيشوف الأبعد، أول تحميل أبطأ)</option>
           <option value="max">أقصى دقة (للأجسام البعيدة جدًا)</option>
         </select>
@@ -329,7 +330,7 @@ input[type="range"] {
       </label>
 
       <div class="checks">
-        <label><input id="opt-face-hand" type="checkbox" checked /> تعبيرات الوجه وإيماءات اليد</label>
+        <label><input id="opt-face-hand" type="checkbox" /> تعبيرات الوجه وإيماءات اليد <small style="color:#9aa6c7">(بيحمّل حوالي 12 ميجا إضافية أول مرة بس لما تفعّله)</small></label>
         <label><input id="opt-trail" type="checkbox" checked /> أثر الحركة</label>
         <label><input id="opt-arrow" type="checkbox" checked /> سهم الاتجاه</label>
         <label><input id="opt-ar" type="checkbox" checked /> أسماء عربية</label>
@@ -339,7 +340,7 @@ input[type="range"] {
     <p class="fh-state" id="fh-state"></p>
 
     <div class="stats">
-      <span>الوضع: <b id="st-mode">سريع</b></span>
+      <span>الوضع: <b id="st-mode">خفيف</b></span>
       <span>زمن الكشف: <b id="st-pass">-</b></span>
       <span>كشف/ثانية: <b id="st-fps">0</b></span>
       <span>أجسام دلوقتي: <b id="st-now">0</b></span>
@@ -353,8 +354,6 @@ input[type="range"] {
 </main>
 
 <!-- الموديل من CDN: محتاج إنترنت أول مرة، وبعدها المتصفح بيعمل كاش -->
-<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
 <script>
 /* ============================================================
    labels-ar.js — أسماء الأصناف الـ80 اللي الموديل بيعرفها بالعربي
@@ -971,6 +970,61 @@ window.LABELS_AR = {
 </script>
 <script>
 /* ============================================================
+   mp-detect.js — كاشف الأجسام الخفيف (الافتراضي)
+   EfficientDet-Lite0 int8 من MediaPipe: نفس 80 صنف COCO، حجمه ~4.6 ميجا
+   (بدل ~19 ميجا لموديل TensorFlow.js). بيشتغل على المعالج (wasm).
+   ============================================================ */
+(function (global) {
+  'use strict';
+  const VERSION = '0.10.14';
+  const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@' + VERSION;
+  const MODEL = 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite';
+
+  class MpDetector {
+    constructor() { this.det = null; this.ready = false; this.loading = null; this.minScore = 0.3; this.maxBoxes = 20; }
+
+    load() {
+      if (this.loading) return this.loading;
+      const self = this;
+      this.loading = (async function () {
+        const vision = await import(CDN + '/vision_bundle.mjs');
+        const fileset = await vision.FilesetResolver.forVisionTasks(CDN + '/wasm');
+        self.det = await vision.ObjectDetector.createFromOptions(fileset, {
+          baseOptions: { modelAssetPath: MODEL, delegate: 'CPU' },
+          runningMode: 'IMAGE',
+          scoreThreshold: 0.2,
+          maxResults: 50
+        });
+        self.ready = true;
+        return true;
+      })();
+      this.loading.catch(function () { self.loading = null; });
+      return this.loading;
+    }
+
+    /* نفس شكل الـ COCO: [{class, score, bbox:[x,y,w,h]}] بإحداثيات الصورة الأصلية */
+    async detect(source, maxBoxes, minScore) {
+      if (this.det.setOptions && (minScore !== this.minScore || maxBoxes !== this.maxBoxes)) {
+        this.minScore = minScore; this.maxBoxes = maxBoxes;
+        await this.det.setOptions({ scoreThreshold: minScore, maxResults: maxBoxes });
+      }
+      const r = this.det.detect(source);
+      const out = [];
+      (r.detections || []).forEach(function (d) {
+        const c = d.categories && d.categories[0];
+        const b = d.boundingBox;
+        if (!c || !b) return;
+        out.push({ class: c.categoryName, score: c.score, bbox: [b.originX, b.originY, b.width, b.height] });
+      });
+      return out;
+    }
+  }
+  global.MpDetector = MpDetector;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ============================================================
    yolo.js — كاشف أقوى (YOLOv8n) للأجسام البعيدة
    ------------------------------------------------------------
    الموديل القديم (COCO-SSD) بيصغّر الصورة لـ300×300، فالناس البعيدة
@@ -1490,8 +1544,9 @@ window.LABELS_AR = {
     autoFellBack: false,// حوّلنا للمعالج تلقائيًا؟
     imageDone: false,   // الصورة الثابتة بتتكشف مرة واحدة
     lastErr: null,
-    mode: 'fast',       // fast = COCO خفيف | balanced/max = YOLO
-    detectorKind: 'coco',
+    mode: 'lite',       // lite = MediaPipe خفيف | fast = TF.js COCO | balanced/max = YOLO
+    detectorKind: 'lite',
+    lite: null,
     yolo: null,
     passMs: 0,
     adaptiveEvery: 0
@@ -1511,6 +1566,7 @@ window.LABELS_AR = {
   /* WebGL أسرع بكتير، بس لو جهاز أو متصفح معيّن طلّع نتيجة غريبة،
      تقدر تجبره يشتغل على المعالج بـ ?backend=cpu في اللينك. */
   async function setBackend(name) {
+    if (!window.tf) return null;
     try {
       await tf.setBackend(name);
       await tf.ready();
@@ -1525,6 +1581,7 @@ window.LABELS_AR = {
   /* لو المحرّك السريع (WebGL) شغّال بس بيرجّع صفر كشف كل مرة،
      بنحوّل لوحدنا على المعالج (CPU). المستخدم مش محتاج يعمل حاجة. */
   async function autoFallback(reason) {
+    if (!window.tf || state.detectorKind !== 'coco') return;
     state.autoFellBack = true;
     const prev = tf.getBackend();
     if (prev === 'cpu') return;
@@ -1553,8 +1610,48 @@ window.LABELS_AR = {
     el.modelState.className = 'pill' + (cls ? ' ' + cls : '');
   }
 
+  function loadScript(src) {
+    return new Promise(function (resolve, reject) {
+      const s = document.createElement('script');
+      s.src = src; s.onload = resolve;
+      s.onerror = function () { reject(new Error('مش قادر أحمّل ' + src.split('/').pop())); };
+      document.head.appendChild(s);
+    });
+  }
+
+  /* الموديل الخفيف (الافتراضي) */
+  async function loadLite() {
+    if (state.lite && state.lite.ready) return true;
+    setModelState('جاري تحميل الموديل الخفيف…');
+    try {
+      if (!state.lite) state.lite = new MpDetector();
+      await state.lite.load();
+      el.stBackend.textContent = 'mediapipe/wasm';
+      setModelState('الموديل الخفيف جاهز ✓ (wasm)', 'ok');
+      clearError();
+      return true;
+    } catch (err) {
+      console.error(err);
+      noteError('الموديل الخفيف: ' + err.message);
+      setModelState('الموديل الخفيف مش راضي يتحمّل', 'err');
+      return false;
+    }
+  }
+
   async function loadModel() {
-    setModelState('جاري تحميل الموديل…');
+    setModelState('جاري تحميل الموديل (TensorFlow.js)…');
+    if (!window.tf) {
+      showHint('بيحمّل TensorFlow.js والموديل (حوالي 19 ميجا) أول مرة بس…');
+      try {
+        await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js');
+        await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js');
+      } catch (err) {
+        setModelState('فشل تحميل الموديل', 'err');
+        noteError(err.message);
+        return;
+      }
+      hideHint();
+    }
     const wanted = new URLSearchParams(location.search).get('backend');
     if (wanted) await setBackend(wanted);
     try {
@@ -1574,17 +1671,26 @@ window.LABELS_AR = {
   /* ---------- وضع الكشف: سريع (COCO) أو دقيق (YOLO) ---------- */
   async function setMode(mode) {
     state.mode = mode;
-    state.detectorKind = (mode === 'fast') ? 'coco' : 'yolo';
+    state.detectorKind = (mode === 'lite') ? 'lite' : (mode === 'fast') ? 'coco' : 'yolo';
     state.imageDone = false;
     state.lastDetect = 0;
     state.frames = 0;
     state.passMs = 0;
     state.adaptiveEvery = 0;
-    if (el.stMode) el.stMode.textContent = mode === 'fast' ? 'سريع' : (mode === 'max' ? 'أقصى دقة' : 'متوازن');
+    if (el.stMode) el.stMode.textContent = mode === 'lite' ? 'خفيف' : mode === 'fast' ? 'سريع TF' : (mode === 'max' ? 'أقصى دقة' : 'متوازن');
 
+    if (state.detectorKind === 'lite') {
+      const ok = await loadLite();
+      if (!ok) {   // لو فشل، نرجع للـ TensorFlow.js
+        state.mode = 'fast'; state.detectorKind = 'coco';
+        if (el.mode) el.mode.value = 'fast';
+        if (!state.model) await loadModel();
+      }
+      return;
+    }
     if (state.detectorKind === 'coco') {
       if (!state.model) await loadModel();
-      el.stBackend.textContent = tf.getBackend();
+      if (window.tf) el.stBackend.textContent = tf.getBackend();
       return;
     }
 
@@ -1608,10 +1714,10 @@ window.LABELS_AR = {
       noteError('YOLO: ' + err.message);
       setModelState('موديل الدقة العالية مش راضي يتحمّل', 'err');
       showHint('موديل الدقة العالية مش راضي يتحمّل (النت أو حجم الملف). رجعت للوضع السريع.');
-      state.mode = 'fast';
-      state.detectorKind = 'coco';
-      if (el.mode) el.mode.value = 'fast';
-      if (el.stMode) el.stMode.textContent = 'سريع';
+      state.mode = 'lite';
+      state.detectorKind = 'lite';
+      if (el.mode) el.mode.value = 'lite';
+      if (el.stMode) el.stMode.textContent = 'خفيف';
     }
   }
 
@@ -1842,10 +1948,16 @@ window.LABELS_AR = {
     state.rafId = requestAnimationFrame(loop);
   }
 
+  function detectorReady() {
+    if (state.detectorKind === 'lite') return !!(state.lite && state.lite.ready);
+    if (state.detectorKind === 'yolo') return !!(state.yolo && state.yolo.ready);
+    return !!state.model;
+  }
+
   function loop(ts) {
     if (!state.running) return;
     state.rafId = requestAnimationFrame(loop);
-    if (!state.model || !state.source || state.busy) return;
+    if (!detectorReady() || !state.source || state.busy) return;
 
     if (el.optFaceHand.checked && state.fh && state.fh.ready && !state.busy && !state.fhBusy) {
       if (ts - state.lastFh > 500) {
@@ -1880,7 +1992,9 @@ window.LABELS_AR = {
       const minScore = parseFloat(el.minScore.value);
       let boxes;
 
-      if (state.detectorKind === 'yolo' && state.yolo && state.yolo.ready) {
+      if (state.detectorKind === 'lite') {
+        boxes = await state.lite.detect(state.source, maxBoxes, minScore);
+      } else if (state.detectorKind === 'yolo' && state.yolo && state.yolo.ready) {
         boxes = await state.yolo.detect(state.source, maxBoxes, minScore);
       } else {
         const vw0 = state.source.videoWidth || state.source.naturalWidth || state.source.width;
@@ -1911,7 +2025,7 @@ window.LABELS_AR = {
       if (boxes.length === 0) {
         state.zeroStreak++;
         const need = state.kind === 'image' ? 1 : 3;   // الصورة فرصة واحدة بس
-        if (!state.autoFellBack && tf.getBackend() !== 'cpu' && state.zeroStreak >= need) {
+        if (state.detectorKind === 'coco' && !state.autoFellBack && window.tf && tf.getBackend() !== 'cpu' && state.zeroStreak >= need) {
           await autoFallback('صفر كشف');
           state.imageDone = false;      // نعيد الكشف على المعالج فورًا
           state.lastDetect = 0;
@@ -1933,7 +2047,7 @@ window.LABELS_AR = {
     } catch (err) {
       console.error(err);
       noteError('الكشف: ' + err.message);
-      if (tf.getBackend() !== 'cpu') { await autoFallback('خطأ'); }
+      if (state.detectorKind === 'coco' && window.tf && tf.getBackend() !== 'cpu') { await autoFallback('خطأ'); }
       else { showHint('حصل خطأ في الكشف: ' + err.message); }
     } finally {
       state.busy = false;
@@ -2401,7 +2515,7 @@ window.LABELS_AR = {
   el.idPanel.hidden = !el.optFaceHand.checked;
   if (el.optFaceHand.checked) initFaceId();
   buildTracker();
-  loadModel();
+  setMode('lite');
 
   /* واجهة صغيرة للاستخدام من الكونسول (للتجربة والتعلّم) */
   window.App = {
