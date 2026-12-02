@@ -825,6 +825,13 @@ window.LABELS_AR = {
 
   const ctx = el.overlay.getContext('2d');
 
+  /* كانفس صغير بنصغّر بيه الصورة قبل الموديل (الموديل شغال على 300×300) */
+  const DETECT_SIZE = 300;
+  const detectCanvas = document.createElement('canvas');
+  detectCanvas.width = DETECT_SIZE;
+  detectCanvas.height = DETECT_SIZE;
+  const dctx = detectCanvas.getContext('2d', { willReadFrequently: true });
+
   const state = {
     model: null,
     tracker: null,
@@ -1013,11 +1020,27 @@ window.LABELS_AR = {
     state.busy = true;
     const t0 = performance.now();
     try {
-      const boxes = await state.model.detect(
-        state.source,
+      /* الموديل بياخد صورة 300×300 وبيرجّع الإحداثيات في المساحة دي،
+         مش في بكسل الصورة الأصلية. فبنصغّر الصورة بنفسنا لـ300×300
+         وبعدين نكبّر الصناديق على مقاس الصورة الحقيقي. */
+      const vw0 = state.source.videoWidth || state.source.naturalWidth || state.source.width;
+      const vh0 = state.source.videoHeight || state.source.naturalHeight || state.source.height;
+      if (!vw0 || !vh0) { state.busy = false; return; }
+      dctx.drawImage(state.source, 0, 0, DETECT_SIZE, DETECT_SIZE);
+
+      const raw = await state.model.detect(
+        detectCanvas,
         parseInt(el.maxBoxes.value, 10),
         parseFloat(el.minScore.value)
       );
+      const kx = vw0 / DETECT_SIZE, ky = vh0 / DETECT_SIZE;
+      const boxes = raw.map(function (r) {
+        return {
+          class: r.class,
+          score: r.score,
+          bbox: [r.bbox[0] * kx, r.bbox[1] * ky, r.bbox[2] * kx, r.bbox[3] * ky]
+        };
+      });
 
       const tracks = state.tracker.update(boxes);
       state.lastTracks = tracks;
