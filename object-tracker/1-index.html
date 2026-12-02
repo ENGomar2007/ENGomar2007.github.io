@@ -1,0 +1,966 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#0b1020" />
+<title>كشف وتتبع الأجسام بالكاميرا</title>
+<style>
+/* ============================================================
+   style.css — شكل الصفحة (دارك، موبايل أولًا، RTL)
+   ============================================================ */
+
+:root {
+  --bg: #0b1020;
+  --panel: #151c31;
+  --panel-2: #1d2742;
+  --line: #2a3557;
+  --text: #eef2ff;
+  --muted: #9aa6c7;
+  --accent: #4ade80;
+  --accent-2: #38bdf8;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", Tahoma, "Noto Kufi Arabic", "Cairo", system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+body { padding: 12px 12px 32px; max-width: 860px; margin: 0 auto; }
+
+/* ---------- الهيدر ---------- */
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.topbar h1 { font-size: 18px; margin: 0; font-weight: 700; }
+
+.pill {
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+.pill.ok { color: #0b1020; background: var(--accent); border-color: var(--accent); font-weight: 700; }
+.pill.err { color: #fff; background: #b91c1c; border-color: #b91c1c; }
+
+/* ---------- شاشة العرض ---------- */
+.stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: #05070f;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.stage video,
+.stage img,
+.stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;   /* الصورة والكانفس بيتمددوا بنفس الطريقة، فالصناديق تفضل مظبوطة */
+}
+
+.stage canvas { pointer-events: none; }
+
+.stage-hint {
+  position: relative;
+  z-index: 2;
+  margin: 0;
+  padding: 10px 16px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.7;
+}
+.stage-hint[hidden] { display: none; }
+
+/* ---------- البانل ---------- */
+.panel { margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+
+.row { display: flex; gap: 8px; flex-wrap: wrap; }
+
+button, .file-btn {
+  font: inherit;
+  font-size: 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  cursor: pointer;
+  transition: filter .15s ease, opacity .15s ease;
+}
+button:hover, .file-btn:hover { filter: brightness(1.15); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+
+button.primary {
+  background: linear-gradient(180deg, #4ade80, #22c55e);
+  border-color: #22c55e;
+  color: #06240f;
+  font-weight: 700;
+}
+
+button.ghost { background: var(--panel); }
+
+.file-btn { display: inline-flex; align-items: center; }
+
+#url-input {
+  flex: 1 1 200px;
+  min-width: 0;
+  font: inherit;
+  font-size: 13px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+}
+#url-input::placeholder { color: #64708f; }
+
+/* ---------- الإعدادات ---------- */
+.settings {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 10px 14px;
+}
+.settings summary {
+  cursor: pointer;
+  font-size: 14px;
+  color: var(--accent-2);
+  padding: 4px 0;
+}
+
+.ctrl { display: block; margin: 12px 0; }
+.ctrl > span {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.ctrl b { color: var(--text); font-variant-numeric: tabular-nums; }
+
+input[type="range"] {
+  width: 100%;
+  height: 22px;
+  accent-color: var(--accent);
+  background: transparent;
+}
+
+.checks { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-top: 8px; }
+.checks label { display: inline-flex; align-items: center; gap: 6px; }
+.checks input { accent-color: var(--accent); }
+
+/* ---------- الأرقام ---------- */
+.stats {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--muted);
+  padding: 4px 2px;
+}
+.stats b { color: var(--text); font-variant-numeric: tabular-nums; }
+
+@media (min-width: 700px) {
+  .stage { aspect-ratio: 16 / 9; }
+  .topbar h1 { font-size: 20px; }
+}
+
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <h1>كشف وتتبع الأجسام</h1>
+  <span id="model-state" class="pill">جاري تحميل الموديل…</span>
+</header>
+
+<main>
+  <!-- شاشة العرض: الفيديو + كانفس الرسم فوقه -->
+  <section class="stage" id="stage">
+    <video id="video" playsinline muted autoplay></video>
+    <img id="photo" alt="" hidden />
+    <canvas id="overlay"></canvas>
+    <p class="stage-hint" id="stage-hint">شغّل الكاميرا، أو اختار صورة/فيديو، أو حط لينك</p>
+  </section>
+
+  <section class="panel">
+    <div class="row">
+      <button id="btn-camera" class="primary">شغّل الكاميرا</button>
+      <button id="btn-stop" class="ghost" disabled>إيقاف</button>
+      <label class="file-btn ghost">
+        صورة أو فيديو من الجهاز
+        <input id="file-input" type="file" accept="image/*,video/*" hidden />
+      </label>
+    </div>
+
+    <div class="row">
+      <input id="url-input" type="url" inputmode="url" placeholder="لينك صورة أو فيديو (اختياري)" />
+      <button id="btn-url" class="ghost">شغّل اللينك</button>
+    </div>
+
+    <details class="settings" open>
+      <summary>الإعدادات (جرّب تغيّرها وشوف الفرق)</summary>
+
+      <label class="ctrl">
+        <span>حساسية الكشف <b id="v-score">0.50</b></span>
+        <input id="min-score" type="range" min="0.2" max="0.9" step="0.05" value="0.5" />
+      </label>
+
+      <label class="ctrl">
+        <span>أقصى عدد أجسام في الفريم <b id="v-boxes">20</b></span>
+        <input id="max-boxes" type="range" min="5" max="40" step="5" value="20" />
+      </label>
+
+      <label class="ctrl">
+        <span>حد مطابقة التتبع (IoU) <b id="v-iou">0.30</b></span>
+        <input id="iou" type="range" min="0.1" max="0.7" step="0.05" value="0.3" />
+      </label>
+
+      <label class="ctrl">
+        <span>صبر التتبع (فريمات) <b id="v-age">15</b></span>
+        <input id="max-age" type="range" min="5" max="60" step="5" value="15" />
+      </label>
+
+      <label class="ctrl">
+        <span>كل كام مللي ثانية يعمل كشف <b id="v-interval">60</b></span>
+        <input id="interval" type="range" min="30" max="300" step="10" value="60" />
+      </label>
+
+      <div class="checks">
+        <label><input id="opt-trail" type="checkbox" checked /> أثر الحركة</label>
+        <label><input id="opt-arrow" type="checkbox" checked /> سهم الاتجاه</label>
+        <label><input id="opt-ar" type="checkbox" checked /> أسماء عربية</label>
+      </div>
+    </details>
+
+    <div class="stats">
+      <span>كشف/ثانية: <b id="st-fps">0</b></span>
+      <span>أجسام دلوقتي: <b id="st-now">0</b></span>
+      <span>إجمالي الأرقام: <b id="st-total">0</b></span>
+      <span>المحرك: <b id="st-backend">-</b></span>
+    </div>
+  </section>
+</main>
+
+<!-- الموديل من CDN: محتاج إنترنت أول مرة، وبعدها المتصفح بيعمل كاش -->
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+/* ============================================================
+   labels-ar.js — أسماء الأصناف الـ80 اللي الموديل بيعرفها بالعربي
+   (الموديل اسمه COCO-SSD، ومدرب على 80 صنف من داتاسيت COCO)
+   لو صنف مش موجود هنا، الكود بيطبع اسمه الإنجليزي زي ما هو.
+   ============================================================ */
+window.LABELS_AR = {
+  person: 'شخص',
+  bicycle: 'عجلة',
+  car: 'عربية',
+  motorcycle: 'موتوسيكل',
+  airplane: 'طيارة',
+  bus: 'أتوبيس',
+  train: 'قطار',
+  truck: 'شاحنة',
+  boat: 'مركب',
+  'traffic light': 'إشارة مرور',
+  'fire hydrant': 'حنفية حريق',
+  'stop sign': 'علامة قف',
+  'parking meter': 'عداد انتظار',
+  bench: 'بنش',
+  bird: 'عصفور',
+  cat: 'قطة',
+  dog: 'كلب',
+  horse: 'حصان',
+  sheep: 'خروف',
+  cow: 'بقرة',
+  elephant: 'فيل',
+  bear: 'دب',
+  zebra: 'حمار وحشي',
+  giraffe: 'زرافة',
+  backpack: 'شنطة ظهر',
+  umbrella: 'شمسية',
+  handbag: 'شنطة يد',
+  tie: 'كرافتة',
+  suitcase: 'شنطة سفر',
+  frisbee: 'طبق طائر',
+  skis: 'سكي',
+  snowboard: 'بورد تلج',
+  'sports ball': 'كورة',
+  kite: 'طيارة ورقية',
+  'baseball bat': 'مضرب بيسبول',
+  'baseball glove': 'جوانتي بيسبول',
+  skateboard: 'سكيت بورد',
+  surfboard: 'بورد أمواج',
+  'tennis racket': 'مضرب تنس',
+  bottle: 'إزازة',
+  'wine glass': 'كاس',
+  cup: 'كوباية',
+  fork: 'شوكة',
+  knife: 'سكينة',
+  spoon: 'معلقة',
+  bowl: 'سلطانية',
+  banana: 'موزة',
+  apple: 'تفاحة',
+  sandwich: 'ساندويتش',
+  orange: 'برتقانة',
+  broccoli: 'بروكلي',
+  carrot: 'جزرة',
+  'hot dog': 'هوت دوج',
+  pizza: 'بيتزا',
+  donut: 'دونتس',
+  cake: 'تورتة',
+  chair: 'كرسي',
+  couch: 'كنبة',
+  'potted plant': 'نبتة',
+  bed: 'سرير',
+  'dining table': 'ترابيزة',
+  toilet: 'تواليت',
+  tv: 'تليفزيون',
+  laptop: 'لابتوب',
+  mouse: 'ماوس',
+  remote: 'ريموت',
+  keyboard: 'كيبورد',
+  'cell phone': 'موبايل',
+  microwave: 'ميكروويف',
+  oven: 'فرن',
+  toaster: 'توستر',
+  sink: 'حوض',
+  refrigerator: 'تلاجة',
+  book: 'كتاب',
+  clock: 'ساعة',
+  vase: 'فازة',
+  scissors: 'مقص',
+  'teddy bear': 'دب دمية',
+  'hair drier': 'سيشوار',
+  toothbrush: 'فرشاة سنان'
+};
+
+</script>
+<script>
+/* ============================================================
+   tracker.js — متتبّع بسيط للأجسام (مش جزء من الموديل، إحنا كاتبينه)
+   ------------------------------------------------------------
+   المشكلة: الموديل كل فريم بيرجّع صناديق من غير أي هوية.
+   يعني مش عارف إن العربية اللي في الفريم ده هي نفس العربية
+   اللي كانت في الفريم اللي فات.
+
+   الحل: بنقارن صناديق الفريم الجديد بصناديق التتبعات القديمة،
+   وبنشوف مين بيتداخل مع مين (Intersection over Union).
+   لو التداخل كبير، يبقى ده نفس الجسم → نفس الـ ID.
+   ============================================================ */
+(function (global) {
+  'use strict';
+
+  /* نسبة التداخل بين صندوقين: (مساحة التقاطع ÷ مساحة الاتحاد)
+     الصناديق هنا بالشكل [x, y, العرض, الطول] بالبكسل. */
+  function iou(a, b) {
+    const ax2 = a[0] + a[2], ay2 = a[1] + a[3];
+    const bx2 = b[0] + b[2], by2 = b[1] + b[3];
+
+    const x1 = Math.max(a[0], b[0]);
+    const y1 = Math.max(a[1], b[1]);
+    const x2 = Math.min(ax2, bx2);
+    const y2 = Math.min(ay2, by2);
+
+    const w = x2 - x1, h = y2 - y1;
+    if (w <= 0 || h <= 0) return 0;               // مفيش تقاطع خالص
+
+    const inter = w * h;
+    const union = a[2] * a[3] + b[2] * b[3] - inter;
+    return union > 0 ? inter / union : 0;
+  }
+
+  /* مركز الصندوق — بنستخدمه في حساب السرعة وأثر الحركة */
+  function center(box) {
+    return [box[0] + box[2] / 2, box[1] + box[3] / 2];
+  }
+
+  class Tracker {
+    constructor(options) {
+      options = options || {};
+      this.iouThreshold = options.iouThreshold != null ? options.iouThreshold : 0.3; // أقل تداخل يعتبره نفس الجسم
+      this.maxAge = options.maxAge != null ? options.maxAge : 15;                    // كام فريم يستحمل الغياب
+      this.minHits = options.minHits != null ? options.minHits : 2;                  // كام مرة يتشاف قبل ما يتأكد
+      this.trailLength = options.trailLength != null ? options.trailLength : 40;     // طول أثر الحركة
+      this.smooth = options.smooth != null ? options.smooth : 0.6;                   // تنعيم الصندوق (0 = خام)
+      this.reset();
+    }
+
+    /* تصفير كل حاجة — بنستخدمها لما نغيّر مصدر الفيديو */
+    reset() {
+      this.tracks = [];
+      this.nextId = 1;
+      this.frame = 0;
+    }
+
+    /* ==========================================================
+       الدالة الرئيسية: بتاخد كشف الفريم الحالي وبترجع التتبعات
+       اللي مؤكدة وظهرت في الفريم ده (هي دي اللي بنرسمها).
+       ========================================================== */
+    update(detections) {
+      this.frame += 1;
+      const dets = (detections || []).map(function (d) {
+        return { cls: d.class, score: d.score, box: d.bbox.slice() };
+      });
+
+      let i, t, p;
+
+      /* (1) توقّع: فين المفروض يكون كل تتبع في الفريم الجديد؟
+         بناخد آخر صندوق حقيقي اتكشف (مش المتنعّم، عشان المتنعّم بيأخّر)
+         ونزوّده بمقدار السرعة × عدد الفريمات اللي غاب فيها. */
+      for (i = 0; i < this.tracks.length; i++) {
+        t = this.tracks[i];
+        const steps = Math.min(t.age + 1, 4);
+        const last = t.lastDetBox || t.box;
+        t.predicted = [
+          last[0] + t.velocity[0] * steps,
+          last[1] + t.velocity[1] * steps,
+          last[2],
+          last[3]
+        ];
+        t.matched = false;
+      }
+
+      /* (2) كل الأزواج الممكنة (تتبع × كشف) اللي بنفس الصنف
+         والتداخل بينهم فوق الحد. */
+      const pairs = [];
+      for (i = 0; i < this.tracks.length; i++) {
+        t = this.tracks[i];
+        for (let j = 0; j < dets.length; j++) {
+          if (dets[j].cls !== t.cls) continue;      // منخلطش كلب بشخص
+          const score = iou(t.predicted, dets[j].box);
+          if (score >= this.iouThreshold) pairs.push({ track: t, det: j, score: score });
+        }
+      }
+
+      /* (3) نختار من الأعلى تداخلًا للأقل، وكل تتبع/كشف مرة واحدة بس */
+      pairs.sort(function (a, b) { return b.score - a.score; });
+      const usedDet = new Set();
+      for (i = 0; i < pairs.length; i++) {
+        p = pairs[i];
+        if (p.track.matched || usedDet.has(p.det)) continue;
+        this._updateTrack(p.track, dets[p.det]);
+        usedDet.add(p.det);
+      }
+
+      /* (4) أي كشف ملوش تتبع → ده جسم جديد، بنديله رقم جديد */
+      for (i = 0; i < dets.length; i++) {
+        if (!usedDet.has(i)) this._createTrack(dets[i]);
+      }
+
+      /* (5) التتبعات اللي مخدتش كشف: نكبّر سنها، ولو زادت عن
+         maxAge بنشيلها (يعني الجسم خرج من الصورة أو اتشال). */
+      for (i = 0; i < this.tracks.length; i++) {
+        if (!this.tracks[i].matched) this.tracks[i].age += 1;
+      }
+      this.tracks = this.tracks.filter(function (tr) { return tr.age <= this.maxAge; }, this);
+
+      /* (6) اللي بنرجعه: تتبعات اتأكدت وظهرت في الفريم ده */
+      return this.tracks.filter(function (tr) { return tr.confirmed && tr.matched; });
+    }
+
+    /* تحديث تتبع موجود بكشف جديد */
+    _updateTrack(t, det) {
+      const c = center(det.box);
+
+      /* السرعة = فرق مركز الكشف عن الكشف اللي فات (بكسل/فريم).
+         بننعّمها شوية (متوسط مع السرعة القديمة) عشان ما ترعشش. */
+      const pc = t.lastCenter || c;
+      const dx = c[0] - pc[0];
+      const dy = c[1] - pc[1];
+      t.velocity = [0.5 * t.velocity[0] + 0.5 * dx, 0.5 * t.velocity[1] + 0.5 * dy];
+      t.speed = Math.sqrt(t.velocity[0] * t.velocity[0] + t.velocity[1] * t.velocity[1]);
+
+      t.lastCenter = c;
+      t.lastDetBox = det.box.slice();
+
+      /* تنعيم الصندوق عشان يقل الاهتزاز */
+      const a = this.smooth;
+      t.box = [
+        a * t.box[0] + (1 - a) * det.box[0],
+        a * t.box[1] + (1 - a) * det.box[1],
+        a * t.box[2] + (1 - a) * det.box[2],
+        a * t.box[3] + (1 - a) * det.box[3]
+      ];
+
+      t.score = det.score;
+      t.age = 0;
+      t.matched = true;
+      t.hits += 1;
+      t.lastSeen = this.frame;
+
+      if (t.hits >= this.minHits) t.confirmed = true;
+
+      /* أثر الحركة: بنخزّن آخر trailLength مركز */
+      t.trail.push({ x: c[0], y: c[1] });
+      if (t.trail.length > this.trailLength) t.trail.shift();
+    }
+
+    /* إنشاء تتبع جديد لجسم ظهر أول مرة */
+    _createTrack(det) {
+      const c = center(det.box);
+      this.tracks.push({
+        id: this.nextId++,
+        cls: det.cls,
+        score: det.score,
+        box: det.box.slice(),
+        predicted: det.box.slice(),
+        velocity: [0, 0],
+        speed: 0,
+        hits: 1,
+        age: 0,
+        matched: true,
+        confirmed: this.minHits <= 1,
+        firstSeen: this.frame,
+        lastSeen: this.frame,
+        lastCenter: c,
+        lastDetBox: det.box.slice(),
+        trail: [{ x: c[0], y: c[1] }]
+      });
+    }
+  }
+
+  global.Tracker = Tracker;
+  global.iou = iou;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ============================================================
+   app.js — الجزء اللي بيشغّل الكاميرا، وينادي الموديل، ويرسم
+   ------------------------------------------------------------
+   الترتيب:
+   1) نحضّر الموديل (coco-ssd) — بيحمّل أوزان من الإنترنت أول مرة.
+   2) نحدّد مصدر الصورة: كاميرا / فيديو / صورة.
+   3) كل فترة: ناخد فريم → الموديل يكشف → المتتبّع يدّي أرقام → نرسم.
+   ============================================================ */
+(function () {
+  'use strict';
+
+  const $ = function (id) { return document.getElementById(id); };
+
+  const el = {
+    video: $('video'),
+    photo: $('photo'),
+    overlay: $('overlay'),
+    stage: $('stage'),
+    hint: $('stage-hint'),
+    modelState: $('model-state'),
+    btnCamera: $('btn-camera'),
+    btnStop: $('btn-stop'),
+    fileInput: $('file-input'),
+    urlInput: $('url-input'),
+    btnUrl: $('btn-url'),
+    minScore: $('min-score'),
+    maxBoxes: $('max-boxes'),
+    iou: $('iou'),
+    maxAge: $('max-age'),
+    interval: $('interval'),
+    optTrail: $('opt-trail'),
+    optArrow: $('opt-arrow'),
+    optAr: $('opt-ar'),
+    stFps: $('st-fps'),
+    stNow: $('st-now'),
+    stTotal: $('st-total'),
+    stBackend: $('st-backend')
+  };
+
+  const ctx = el.overlay.getContext('2d');
+
+  const state = {
+    model: null,
+    tracker: null,
+    source: null,      // العنصر اللي الموديل بيكشف عليه (فيديو أو صورة)
+    kind: null,        // 'video' أو 'image'
+    stream: null,      // ستريم الكاميرا
+    running: false,
+    rafId: 0,
+    busy: false,       // عشان منشغّلش كشفين فوق بعض
+    lastDetect: 0,
+    fps: 0
+  };
+
+  /* ---------- المتتبّع ---------- */
+  function buildTracker() {
+    state.tracker = new Tracker({
+      iouThreshold: parseFloat(el.iou.value),
+      maxAge: parseInt(el.maxAge.value, 10),
+      minHits: 2,
+      trailLength: 40
+    });
+  }
+
+  /* ---------- المحرّك (WebGL أو CPU) ---------- */
+  /* WebGL أسرع بكتير، بس لو جهاز أو متصفح معيّن طلّع نتيجة غريبة،
+     تقدر تجبره يشتغل على المعالج بـ ?backend=cpu في اللينك. */
+  async function setBackend(name) {
+    try {
+      await tf.setBackend(name);
+      await tf.ready();
+    } catch (err) {
+      console.warn('المحرّك ' + name + ' مش متاح، هيفضل زي ما هو', err);
+    }
+    el.stBackend.textContent = tf.getBackend();
+    return tf.getBackend();
+  }
+
+  /* ---------- الموديل ---------- */
+  function setModelState(text, cls) {
+    el.modelState.textContent = text;
+    el.modelState.className = 'pill' + (cls ? ' ' + cls : '');
+  }
+
+  async function loadModel() {
+    setModelState('جاري تحميل الموديل…');
+    const wanted = new URLSearchParams(location.search).get('backend');
+    if (wanted) await setBackend(wanted);
+    try {
+      // lite_mobilenet_v2 = أخف وأسرع موديل، مناسب للموبايل
+      state.model = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+      el.stBackend.textContent = tf.getBackend();
+      setModelState('الموديل جاهز ✓', 'ok');
+    } catch (err) {
+      console.error(err);
+      setModelState('فشل تحميل الموديل', 'err');
+      showHint('الموديل مش قادر يتحمّل. اتأكد من الإنترنت واعمل تحديث للصفحة.');
+    }
+  }
+
+  /* ---------- رسالة على الشاشة ---------- */
+  function showHint(text) {
+    el.hint.textContent = text;
+    el.hint.hidden = false;
+  }
+  function hideHint() { el.hint.hidden = true; }
+
+  /* ---------- الحلقة الرئيسية ---------- */
+  function startLoop() {
+    if (state.running) return;
+    state.running = true;
+    el.btnStop.disabled = false;
+    state.lastDetect = 0;
+    state.rafId = requestAnimationFrame(loop);
+  }
+
+  function loop(ts) {
+    if (!state.running) return;
+    state.rafId = requestAnimationFrame(loop);
+    if (!state.model || !state.source || state.busy) return;
+
+    const every = parseInt(el.interval.value, 10);
+    if (ts - state.lastDetect < every) return;
+    state.lastDetect = ts;
+
+    detectOnce();
+  }
+
+  async function detectOnce() {
+    state.busy = true;
+    const t0 = performance.now();
+    try {
+      const boxes = await state.model.detect(
+        state.source,
+        parseInt(el.maxBoxes.value, 10),
+        parseFloat(el.minScore.value)
+      );
+
+      const tracks = state.tracker.update(boxes);
+      draw(tracks);
+
+      const dt = performance.now() - t0;
+      const inst = 1000 / dt;
+      state.fps = state.fps ? state.fps * 0.8 + inst * 0.2 : inst;
+      updateStats(tracks.length);
+    } catch (err) {
+      console.error(err);
+      showHint('حصل خطأ في الكشف: ' + err.message);
+      stop();
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  function updateStats(now) {
+    el.stFps.textContent = state.fps ? state.fps.toFixed(1) : '0';
+    el.stNow.textContent = now;
+    el.stTotal.textContent = state.tracker ? state.tracker.nextId - 1 : 0;
+  }
+
+  /* ---------- الرسم ---------- */
+  function colorFor(id) {
+    const hue = (id * 47) % 360;
+    return 'hsl(' + hue + ', 90%, 60%)';
+  }
+
+  function labelOf(track) {
+    const useAr = el.optAr.checked && window.LABELS_AR;
+    const name = useAr && window.LABELS_AR[track.cls] ? window.LABELS_AR[track.cls] : track.cls;
+    return '#' + track.id + ' ' + name + ' ' + Math.round(track.score * 100) + '%';
+  }
+
+  function draw(tracks) {
+    const src = state.source;
+    if (!src) return;
+
+    const w = src.videoWidth || src.naturalWidth || src.width;
+    const h = src.videoHeight || src.naturalHeight || src.height;
+    if (!w || !h) return;
+
+    if (el.overlay.width !== w || el.overlay.height !== h) {
+      el.overlay.width = w;
+      el.overlay.height = h;
+    }
+
+    ctx.clearRect(0, 0, w, h);
+
+    const scale = Math.max(1, w / 720);   // عشان الخط يبان على الشاشات الكبيرة
+    ctx.lineJoin = 'round';
+    ctx.font = 'bold ' + Math.round(14 * scale) + 'px "Segoe UI", Tahoma, sans-serif';
+    ctx.direction = 'rtl';
+
+    const placed = [];   // مستطيلات الليبلات اللي اترسمت، عشان ما نغطيش بعضها
+
+    for (let i = 0; i < tracks.length; i++) {
+      const t = tracks[i];
+      const color = colorFor(t.id);
+      const x = t.box[0], y = t.box[1], bw = t.box[2], bh = t.box[3];
+
+      /* (أ) أثر الحركة: خط بيتقّل مع الجسم */
+      if (el.optTrail.checked && t.trail.length > 1) {
+        ctx.beginPath();
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = 0.75;
+        ctx.lineWidth = Math.max(2, 3 * scale);
+        for (let k = 0; k < t.trail.length; k++) {
+          const p = t.trail[k];
+          if (k === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+        }
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+
+      /* (ب) الصندوق */
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(2, 2.5 * scale);
+      ctx.strokeRect(x, y, bw, bh);
+
+      /* (ج) سهم الاتجاه: بيوضّح الجسم رايح فين وبسرعة قد إيه */
+      if (el.optArrow.checked && t.speed > 1.2) {
+        const cx = x + bw / 2, cy = y + bh / 2;
+        const vx = t.velocity[0] * 8, vy = t.velocity[1] * 8;
+        const len = Math.sqrt(vx * vx + vy * vy);
+        if (len > 4) {
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.lineTo(cx + vx, cy + vy);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = Math.max(2, 3 * scale);
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(cx + vx, cy + vy, Math.max(3, 4 * scale), 0, Math.PI * 2);
+          ctx.fillStyle = color;
+          ctx.fill();
+        }
+      }
+
+      /* (د) الليبل: الرقم + الصنف + نسبة الثقة */
+      const text = labelOf(t);
+      const tw = ctx.measureText(text).width + 12 * scale;
+      const th = 22 * scale;
+      let ty = y - th - 2;
+      if (ty < 0) ty = y + 2;   // لو الصندوق فوق خالص، نكتب جوّه
+
+      /* لو الليبل هيتداخل مع ليبل اتكتب قبله، نطلّعه لفوق شوية */
+      for (let tries = 0; tries < 4; tries++) {
+        const clash = placed.some(function (r) {
+          return !(x + tw < r.x || x > r.x + r.w || ty + th < r.y || ty > r.y + r.h);
+        });
+        if (!clash) break;
+        ty -= th + 3 * scale;
+        if (ty < 0) { ty = y + bh + 3 * scale; break; }
+      }
+      placed.push({ x: x, y: ty, w: tw, h: th });
+
+      ctx.fillStyle = 'rgba(0,0,0,0.65)';
+      ctx.fillRect(x, ty, tw, th);
+
+      ctx.fillStyle = color;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, x + tw - 6 * scale, ty + th / 2);
+    }
+  }
+
+  /* ---------- تشغيل الكاميرا ---------- */
+  async function startCamera() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showHint('المتصفح مش بيسمح بالكاميرا من صفحة مش آمنة. لازم الصفحة تفتح بـ https (أو localhost).');
+      return;
+    }
+    stop();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: { ideal: 'environment' },   // الكاميرا الخلفية
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        }
+      });
+      state.stream = stream;
+      el.video.srcObject = stream;
+      el.video.hidden = false;
+      el.photo.hidden = true;
+      await el.video.play();
+      useSource(el.video, 'video');
+    } catch (err) {
+      console.error(err);
+      showHint('مش قادر أفتح الكاميرا: ' + err.message + '\nجرّب صورة أو فيديو من الجهاز.');
+    }
+  }
+
+  /* ---------- تشغيل مصدر (فيديو أو صورة) ---------- */
+  function useSource(node, kind) {
+    state.source = node;
+    state.kind = kind;
+    buildTracker();          // كل مصدر جديد يبدأ أرقام من الأول
+    state.fps = 0;
+    updateStats(0);
+    hideHint();
+    startLoop();
+  }
+
+  async function playVideoUrl(url) {
+    stop();
+    el.video.srcObject = null;
+    el.video.crossOrigin = 'anonymous';
+    el.video.src = url;
+    el.video.loop = true;
+    el.video.hidden = false;
+    el.photo.hidden = true;
+    try {
+      await el.video.play();
+      useSource(el.video, 'video');
+    } catch (err) {
+      showHint('مش قادر أشغّل الفيديو: ' + err.message);
+    }
+  }
+
+  function playImageUrl(url) {
+    stop();
+    el.photo.crossOrigin = 'anonymous';
+    el.photo.hidden = false;
+    el.video.hidden = true;
+    el.photo.onload = function () { useSource(el.photo, 'image'); };
+    el.photo.onerror = function () { showHint('الصورة مش راضية تتحمّل من اللينك ده.'); };
+    el.photo.src = url;
+  }
+
+  function playFile(file) {
+    const url = URL.createObjectURL(file);
+    if (file.type.indexOf('video') === 0) {
+      playVideoUrl(url);
+    } else {
+      playImageUrl(url);
+    }
+  }
+
+  /* ---------- إيقاف ---------- */
+  function stop() {
+    state.running = false;
+    if (state.rafId) cancelAnimationFrame(state.rafId);
+    state.rafId = 0;
+    state.busy = false;
+
+    if (state.stream) {
+      state.stream.getTracks().forEach(function (t) { t.stop(); });
+      state.stream = null;
+    }
+    try { el.video.pause(); } catch (e) {}
+    el.video.srcObject = null;
+
+    state.source = null;
+    ctx.clearRect(0, 0, el.overlay.width, el.overlay.height);
+    el.btnStop.disabled = true;
+    el.stNow.textContent = '0';
+    el.stFps.textContent = '0';
+  }
+
+  /* ---------- ربط الأزرار ---------- */
+  el.btnCamera.addEventListener('click', startCamera);
+  el.btnStop.addEventListener('click', function () {
+    stop();
+    showHint('اتوقف. شغّل الكاميرا تاني أو اختار حاجة تانية.');
+  });
+
+  el.fileInput.addEventListener('change', function (e) {
+    const f = e.target.files && e.target.files[0];
+    if (f) playFile(f);
+  });
+
+  el.btnUrl.addEventListener('click', function () {
+    const url = el.urlInput.value.trim();
+    if (!url) return;
+    if (/\.(mp4|webm|ogg|mov|m4v)(\?|$)/i.test(url)) playVideoUrl(url);
+    else playImageUrl(url);
+  });
+
+  /* تغيير الإعدادات وأنا شغّال */
+  el.minScore.addEventListener('input', function () { $('v-score').textContent = (+el.minScore.value).toFixed(2); });
+  el.maxBoxes.addEventListener('input', function () { $('v-boxes').textContent = el.maxBoxes.value; });
+  el.interval.addEventListener('input', function () { $('v-interval').textContent = el.interval.value; });
+  el.iou.addEventListener('input', function () {
+    $('v-iou').textContent = (+el.iou.value).toFixed(2);
+    if (state.tracker) state.tracker.iouThreshold = parseFloat(el.iou.value);
+  });
+  el.maxAge.addEventListener('input', function () {
+    $('v-age').textContent = el.maxAge.value;
+    if (state.tracker) state.tracker.maxAge = parseInt(el.maxAge.value, 10);
+  });
+
+  /* ---------- بدء ---------- */
+  buildTracker();
+  loadModel();
+
+  /* واجهة صغيرة للاستخدام من الكونسول (للتجربة والتعلّم) */
+  window.App = {
+    state: state,
+    startCamera: startCamera,
+    stop: stop,
+    playVideoUrl: playVideoUrl,
+    playImageUrl: playImageUrl,
+    setBackend: setBackend,
+    debugTracks: function () {
+      return state.tracker.tracks.map(function (t) {
+        return { id: t.id, cls: t.cls, score: +t.score.toFixed(2), confirmed: t.confirmed, age: t.age, hits: t.hits };
+      });
+    }
+  };
+})();
+
+</script>
+</body>
+</html>
