@@ -230,6 +230,17 @@ input[type="range"] {
 .fh-readout .rd-hand { border-color: #38bdf8; color: #bae6fd; }
 .fh-readout .rd-two  { border-color: #f59e0b; color: #fde68a; }
 
+/* ---------- تسجيل الوشوش ---------- */
+.faceid { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px; margin: 10px 0; }
+.faceid[hidden] { display: none; }
+.faceid-title { font-weight: 700; margin-bottom: 8px; }
+.faceid-title small { color: var(--muted); font-weight: 400; }
+.faceid input[type=text] { flex: 1; min-width: 0; padding: 8px; border-radius: 8px; }
+.faceid-msg { font-size: 13px; color: var(--muted); margin: 6px 0; min-height: 1em; }
+.faceid-list { list-style: none; margin: 6px 0; padding: 0; }
+.faceid-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; margin-bottom: 4px; background: var(--panel-2); border-radius: 8px; }
+.faceid-list button { padding: 4px 10px; }
+
 </style>
 </head>
 <body>
@@ -261,6 +272,18 @@ input[type="range"] {
         صورة أو فيديو من الجهاز
         <input id="file-input" type="file" accept="image/*,video/*" hidden />
       </label>
+    </div>
+
+
+    <div id="faceid-panel" class="faceid" hidden>
+      <div class="faceid-title">تسجيل الوشوش <small>(بيتخزّن على جهازك بس، مفيش حاجة بتترفع)</small></div>
+      <div class="row">
+        <input id="faceid-name" type="text" maxlength="30" placeholder="اسم الشخص" />
+        <button id="faceid-add" class="ghost">سجّل الوش اللي قدّام الكاميرا</button>
+      </div>
+      <div id="faceid-msg" class="faceid-msg"></div>
+      <ul id="faceid-list" class="faceid-list"></ul>
+      <button id="faceid-clear" class="ghost" hidden>امسح كل الوشوش المسجّلة</button>
     </div>
 
     <div class="row">
@@ -904,6 +927,7 @@ window.LABELS_AR = {
           const lm = r.faceLandmarks[0];
           out.face = {
             box: boxOf(lm),
+            lm: lm,
             expression: expressionFrom(r.faceBlendshapes && r.faceBlendshapes[0])
           };
         }
@@ -1122,6 +1146,239 @@ window.LABELS_AR = {
 </script>
 <script>
 /* ============================================================
+   face-id.js — تسجيل الوشوش والتعرّف عليها (المرحلة التالتة)
+   ------------------------------------------------------------
+   كله جوه الجهاز:
+   - موديل صغير (MobileFaceNet / ArcFace، 13.6 ميجا) بيحوّل الوش لـ 512 رقم.
+   - الأرقام دي (مش الصورة) بتتخزّن في IndexedDB على موبايلك بس.
+   - مفيش أي حاجة بتترفع لأي مكان. الصور نفسها مبتتخزّنش أصلاً.
+   التعرّف = أقرب وش متسجّل بمقياس cosine، وبيتقبل بس لو فوق حد معيّن.
+   ============================================================ */
+(function (global) {
+  'use strict';
+
+  const MODEL_URL = 'https://huggingface.co/ykk648/face_lib/resolve/main/face_embedding/w600k_mbf.onnx';
+  const ORT_URL = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.0/dist/ort.min.js';
+  const ORT_WASM_DIR = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.0/dist/';
+  const DB_NAME = 'object-tracker-faces';
+  const STORE = 'faces';
+
+  /* النقط الخمسة المرجعية للوش 112×112 (عين شمال، عين يمين، مناخير، طرفين البق) */
+  const TEMPLATE = [
+    [38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366],
+    [41.5493, 92.3655], [70.7299, 92.2041]
+  ];
+
+  /* الحد: أقل cosine لازم يعدّيه الوش عشان نقول اسمه. اتحدد بقياس على صور حقيقية (شوف README). */
+  const DEFAULT_THRESHOLD = 0.35;
+
+  let ortPromise = null;
+  function loadOrt() {
+    if (ortPromise) return ortPromise;
+    ortPromise = new Promise(function (resolve, reject) {
+      if (global.ort) { global.ort.env.wasm.wasmPaths = ORT_WASM_DIR; resolve(global.ort); return; }
+      const s = document.createElement('script');
+      s.src = ORT_URL;
+      s.onload = function () { global.ort.env.wasm.wasmPaths = ORT_WASM_DIR; resolve(global.ort); };
+      s.onerror = function () { reject(new Error('محرك onnxruntime مش راضي يتحمّل')); };
+      document.head.appendChild(s);
+    });
+    return ortPromise;
+  }
+
+  /* ---------- IndexedDB ---------- */
+  function openDb() {
+    return new Promise(function (resolve, reject) {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = function () {
+        req.result.createObjectStore(STORE, { keyPath: 'id', autoIncrement: true });
+      };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error); };
+    });
+  }
+  function tx(db, mode, fn) {
+    return new Promise(function (resolve, reject) {
+      const t = db.transaction(STORE, mode);
+      const store = t.objectStore(STORE);
+      const r = fn(store);
+      t.oncomplete = function () { resolve(r && r.result); };
+      t.onerror = function () { reject(t.error); };
+      t.onabort = function () { reject(t.error); };
+    });
+  }
+
+  /* ---------- مساعدات رياضية ---------- */
+  function norm(v) {
+    let s = 0;
+    for (let i = 0; i < v.length; i++) s += v[i] * v[i];
+    s = Math.sqrt(s) || 1;
+    const o = new Float32Array(v.length);
+    for (let i = 0; i < v.length; i++) o[i] = v[i] / s;
+    return o;
+  }
+  function dot(a, b) {
+    let s = 0;
+    for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+    return s;
+  }
+
+  /* تحويل تشابه (scale + دوران + إزاحة) بأقل مربعات من نقط الوش للنقط المرجعية */
+  function similarity(src, dst) {
+    const n = src.length;
+    let mx = 0, my = 0, nx = 0, ny = 0;
+    for (let i = 0; i < n; i++) { mx += src[i][0]; my += src[i][1]; nx += dst[i][0]; ny += dst[i][1]; }
+    mx /= n; my /= n; nx /= n; ny /= n;
+    let a = 0, b = 0, d = 0;
+    for (let i = 0; i < n; i++) {
+      const sx = src[i][0] - mx, sy = src[i][1] - my;
+      const tx_ = dst[i][0] - nx, ty = dst[i][1] - ny;
+      a += sx * tx_ + sy * ty;
+      b += sx * ty - sy * tx_;
+      d += sx * sx + sy * sy;
+    }
+    const s = Math.sqrt(a * a + b * b) / d;
+    const c = a / d, sn = b / d;     // c = s*cos, sn = s*sin
+    return {
+      a: c, b: sn,
+      e: nx - (c * mx - sn * my),
+      f: ny - (sn * mx + c * my)
+    };
+  }
+
+  /* النقط الخمسة من نقط MediaPipe (478 نقطة، بالبكسل) */
+  function fivePoints(lm, vw, vh) {
+    const P = function (i) { return [lm[i].x * vw, lm[i].y * vh]; };
+    const mid = function (a, b) { return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; };
+    let e1, e2;
+    if (lm.length > 473) { e1 = P(468); e2 = P(473); }          // مركزي القزحيتين
+    else { e1 = mid(P(33), P(133)); e2 = mid(P(362), P(263)); }
+    const eyes = e1[0] < e2[0] ? [e1, e2] : [e2, e1];            // اللي على شمال الصورة الأول
+    const m1 = P(61), m2 = P(291);
+    const mouth = m1[0] < m2[0] ? [m1, m2] : [m2, m1];
+    return [eyes[0], eyes[1], P(1), mouth[0], mouth[1]];
+  }
+
+  class FaceID {
+    constructor() {
+      this.session = null;
+      this.ready = false;
+      this.loading = null;
+      this.threshold = DEFAULT_THRESHOLD;
+      this.faces = [];                  // [{id, name, emb: Float32Array}]
+      this.canvas = document.createElement('canvas');
+      this.canvas.width = 112; this.canvas.height = 112;
+      this.cx = this.canvas.getContext('2d', { willReadFrequently: true });
+    }
+
+    async loadDb() {
+      try {
+        this.db = await openDb();
+        const all = await tx(this.db, 'readonly', function (s) { return s.getAll(); });
+        this.faces = (all || []).map(function (r) {
+          return { id: r.id, name: r.name, emb: new Float32Array(r.emb) };
+        });
+      } catch (e) {
+        this.db = null;
+        this.faces = [];
+        this.dbError = e;
+      }
+      return this.faces;
+    }
+
+    /* تحميل الموديل (بس لما تتطلب، مش مع الصفحة) */
+    load(onNote) {
+      if (this.loading) return this.loading;
+      const self = this;
+      this.loading = (async function () {
+        const ort = await loadOrt();
+        if (onNote) onNote('بيحمّل موديل التعرّف على الوشوش (13.6 ميجا)…');
+        const resp = await fetch(MODEL_URL);
+        if (!resp.ok) throw new Error('تحميل موديل الوش فشل: ' + resp.status);
+        const buf = await resp.arrayBuffer();
+        self.session = await ort.InferenceSession.create(buf, { executionProviders: ['wasm'] });
+        self.inputName = self.session.inputNames[0];
+        self.ready = true;
+        await self.loadDb();
+        return true;
+      })();
+      this.loading.catch(function () { self.loading = null; });
+      return this.loading;
+    }
+
+    /* بيطلّع بصمة الوش (512 رقم) من الصورة/الفيديو + نقط الوش */
+    async embed(source, lm) {
+      const vw = source.videoWidth || source.naturalWidth || source.width;
+      const vh = source.videoHeight || source.naturalHeight || source.height;
+      const src = fivePoints(lm, vw, vh);
+      const m = similarity(src, TEMPLATE);
+      const c = this.cx;
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      c.fillStyle = '#000';
+      c.fillRect(0, 0, 112, 112);
+      /* x' = a x - b y + e ،  y' = b x + a y + f */
+      c.setTransform(m.a, m.b, -m.b, m.a, m.e, m.f);
+      c.drawImage(source, 0, 0, vw, vh);
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      const d = c.getImageData(0, 0, 112, 112).data;
+      const data = new Float32Array(3 * 112 * 112);
+      const plane = 112 * 112;
+      for (let i = 0; i < plane; i++) {
+        data[i] = (d[i * 4] - 127.5) / 127.5;
+        data[plane + i] = (d[i * 4 + 1] - 127.5) / 127.5;
+        data[2 * plane + i] = (d[i * 4 + 2] - 127.5) / 127.5;
+      }
+      const t = new global.ort.Tensor('float32', data, [1, 3, 112, 112]);
+      const out = await this.session.run({ [this.inputName]: t });
+      return norm(out[this.session.outputNames[0]].data);
+    }
+
+    /* أقرب اسم متسجّل: أعلى cosine مع أي بصمة للشخص ده */
+    match(emb) {
+      let best = null;
+      for (let i = 0; i < this.faces.length; i++) {
+        const s = dot(emb, this.faces[i].emb);
+        if (!best || s > best.score) best = { name: this.faces[i].name, score: s };
+      }
+      if (!best) return null;
+      best.known = best.score >= this.threshold;
+      return best;
+    }
+
+    async register(name, emb) {
+      if (!this.db) throw new Error('التخزين على الجهاز مش متاح في المتصفح ده');
+      const rec = { name: name, emb: Array.from(emb), at: Date.now() };
+      const id = await tx(this.db, 'readwrite', function (s) { return s.add(rec); });
+      this.faces.push({ id: id, name: name, emb: emb });
+      return id;
+    }
+
+    async removeName(name) {
+      const ids = this.faces.filter(function (f) { return f.name === name; }).map(function (f) { return f.id; });
+      if (this.db) {
+        await tx(this.db, 'readwrite', function (s) { ids.forEach(function (i) { s.delete(i); }); });
+      }
+      this.faces = this.faces.filter(function (f) { return f.name !== name; });
+    }
+
+    async clearAll() {
+      if (this.db) await tx(this.db, 'readwrite', function (s) { return s.clear(); });
+      this.faces = [];
+    }
+
+    names() {
+      const m = {};
+      this.faces.forEach(function (f) { m[f.name] = (m[f.name] || 0) + 1; });
+      return Object.keys(m).map(function (k) { return { name: k, samples: m[k] }; });
+    }
+  }
+
+  global.FaceID = FaceID;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ============================================================
    app.js — الجزء اللي بيشغّل الكاميرا، وينادي الموديل، ويرسم
    ------------------------------------------------------------
    الترتيب:
@@ -1155,6 +1412,12 @@ window.LABELS_AR = {
     optFaceHand: $('opt-face-hand'),
     fhState: $('fh-state'),
     fhReadout: $('fh-readout'),
+    idPanel: $('faceid-panel'),
+    idName: $('faceid-name'),
+    idAdd: $('faceid-add'),
+    idMsg: $('faceid-msg'),
+    idList: $('faceid-list'),
+    idClear: $('faceid-clear'),
     optTrail: $('opt-trail'),
     optArrow: $('opt-arrow'),
     optAr: $('opt-ar'),
@@ -1202,6 +1465,9 @@ window.LABELS_AR = {
     tracker: null,
     source: null,      // العنصر اللي الموديل بيكشف عليه (فيديو أو صورة)
     kind: null,        // 'video' أو 'image'
+    fid: null,          // تسجيل الوشوش (FaceID)
+    lastId: 0,
+    idHist: { name: null, streak: 0 },
     stream: null,      // ستريم الكاميرا
     facing: localStorage.getItem('ot-facing') || 'environment',  // الكاميرا الحالية
     userFlip: localStorage.getItem('ot-facing-manual') === '1',  // المستخدم اختارها بإيده؟
@@ -1378,6 +1644,97 @@ window.LABELS_AR = {
     }
   }
 
+  /* ============================================================
+     تسجيل الوشوش والتعرّف (المرحلة 3). الموديل (13.6 ميجا) مبيتحمّلش
+     غير لما يكون فيه وشوش متسجّلة، أو لما تدوس "سجّل".
+     ============================================================ */
+  function idMsg(t) { if (el.idMsg) el.idMsg.textContent = t || ''; }
+
+  function renderIdList() {
+    if (!el.idList || !state.fid) return;
+    const names = state.fid.names();
+    el.idList.innerHTML = '';
+    names.forEach(function (n) {
+      const li = document.createElement('li');
+      const span = document.createElement('span');
+      span.textContent = n.name + ' · ' + n.samples + ' عينة';
+      const b = document.createElement('button');
+      b.className = 'ghost';
+      b.textContent = 'امسح';
+      b.addEventListener('click', async function () {
+        await state.fid.removeName(n.name);
+        state.idHist = { name: null, streak: 0 };
+        if (state.face) state.face.identity = null;
+        renderIdList();
+        idMsg('اتمسح: ' + n.name);
+      });
+      li.appendChild(span);
+      li.appendChild(b);
+      el.idList.appendChild(li);
+    });
+    el.idClear.hidden = !names.length;
+  }
+
+  /* بيجهّز قاعدة الوشوش (خفيف)، ويحمّل الموديل بس لو فيه وشوش متسجّلة */
+  async function initFaceId() {
+    if (!window.FaceID) return;
+    if (!state.fid) { state.fid = new FaceID(); await state.fid.loadDb(); renderIdList(); }
+    if (state.fid.faces.length && !state.fid.ready && !state.fid.loading) {
+      idMsg('بيحمّل موديل التعرّف على الوشوش…');
+      try { await state.fid.load(); idMsg(''); } catch (e) { idMsg('موديل التعرّف مش راضي يتحمّل: ' + e.message); }
+    }
+  }
+
+  async function registerFace() {
+    const name = (el.idName.value || '').trim();
+    if (!name) { idMsg('اكتب الاسم الأول.'); return; }
+    if (!state.source) { idMsg('شغّل الكاميرا أو افتح صورة فيها وش الأول.'); return; }
+    const fh = await ensureFaceHand();
+    if (!fh) { idMsg('موديل الوش مش جاهز.'); return; }
+    el.idAdd.disabled = true;
+    try {
+      await initFaceId();
+      if (!state.fid.ready) {
+        idMsg('بيحمّل موديل التعرّف على الوشوش (13.6 ميجا، أول مرة بس)…');
+        await state.fid.load();
+      }
+      const res = await fh.detect(state.source, { face: true, hands: false });
+      if (!res.face) { idMsg('مش شايف وش. قرّب وشك من الكاميرا وبص عليها.'); return; }
+      if (res.face.box.h < 0.15) { idMsg('الوش صغير. قرّب أكتر.'); return; }
+      const emb = await state.fid.embed(state.source, res.face.lm);
+      await state.fid.register(name, emb);
+      renderIdList();
+      const n = state.fid.names().filter(function (x) { return x.name === name; })[0].samples;
+      idMsg('اتسجّل ' + name + ' (عينة ' + n + '). سجّل ٣ عينات بزوايا مختلفة عشان التعرّف يبقى أدق.');
+    } catch (e) {
+      console.error(e);
+      idMsg('التسجيل فشل: ' + e.message);
+    } finally {
+      el.idAdd.disabled = false;
+    }
+  }
+
+  /* مطابقة الوش الحالي (مرة كل ثانية تقريبًا) */
+  async function identifyFace(face, nowMs) {
+    if (!state.fid || !state.fid.ready || !state.fid.faces.length) return;
+    if (!face || !face.lm) { state.idHist = { name: null, streak: 0 }; return; }
+    if (nowMs - state.lastId < 900) {
+      face.identity = state.lastIdentity || null;
+      return;
+    }
+    state.lastId = nowMs;
+    try {
+      const emb = await state.fid.embed(state.source, face.lm);
+      const m = state.fid.match(emb);
+      const name = m && m.known ? m.name : null;
+      const h = state.idHist;
+      if (h.name === name) h.streak++; else { h.name = name; h.streak = 1; }
+      /* الاسم بيتعرض بعد مرتين ورا بعض، و"مش متسجّل" كمان */
+      state.lastIdentity = h.streak >= 2 ? { name: name, score: m ? m.score : 0 } : (state.lastIdentity || null);
+      face.identity = state.lastIdentity;
+    } catch (e) { console.warn('face id', e); }
+  }
+
   /* بيشتغل أقل من كشف الأجسام، والوش بس لما في حد قريب من الكاميرا */
   async function runFaceHand() {
     if (!state.fh || !state.fh.ready || !state.source || state.fhBusy) return;
@@ -1398,6 +1755,7 @@ window.LABELS_AR = {
       /* الوش: بنحلّله بس لو واخد جزء معقول من الصورة (قريب) */
       const fb = res.face && res.face.box;
       state.face = (fb && fb.h > 0.15) ? res.face : null;
+      if (state.face) await identifyFace(state.face, performance.now());
 
       /* الإيد: بنشيل اللي صغيرة أوي */
       const hands = (res.hands || []).filter(function (h) { return h.size > 0.05; });
@@ -1440,6 +1798,11 @@ window.LABELS_AR = {
     hist.length = hands.length;
   }
 
+  function idPrefix(face) {
+    if (!face || !face.identity || !state.fid || !state.fid.faces.length) return '';
+    return face.identity.name ? '👤 ' + face.identity.name + ' · ' : 'وش مش متسجّل · ';
+  }
+
   /* الشريط اللي فوق الصورة: تحليل الوش والإيد بالعربي */
   function updateReadout() {
     if (!el.fhReadout) return;
@@ -1448,7 +1811,7 @@ window.LABELS_AR = {
 
     if (state.face && state.face.expression) {
       const e = state.face.expression;
-      lines.push('<span class="rd-face">الوش: ' + e.emoji + ' ' + e.label + '</span>');
+      lines.push('<span class="rd-face">' + idPrefix(state.face) + 'الوش: ' + e.emoji + ' ' + e.label + '</span>');
     }
     if (state.hands) {
       state.hands.forEach(function (h, i) {
@@ -1790,7 +2153,7 @@ window.LABELS_AR = {
       ctx.lineWidth = Math.max(1.5, 2 * scale);
       ctx.strokeRect(fx, fy, fw, fh2);
 
-      drawTag('الوش: ' + state.face.expression.label,
+      drawTag(idPrefix(state.face) + 'الوش: ' + state.face.expression.label,
         fx + fw / 2, fy - 6 * scale, '#f472b6', scale);
     }
   }
@@ -1977,8 +2340,10 @@ window.LABELS_AR = {
   });
 
   el.optFaceHand.addEventListener('change', function () {
+    el.idPanel.hidden = !el.optFaceHand.checked;
     if (el.optFaceHand.checked) {
       ensureFaceHand();
+      initFaceId();
       /* الوش والإيد حاجة سيلفي: لو الكاميرا الخلفية شغالة والمستخدم مختارهاش
          بإيده، نقلب للأمامية لوحدنا عشان يشوف نفسه. */
       if (state.stream && state.facing !== 'user' && !state.userFlip) {
@@ -2022,7 +2387,19 @@ window.LABELS_AR = {
   window.addEventListener('resize', redrawLast);
   window.addEventListener('orientationchange', function () { setTimeout(redrawLast, 300); });
 
+  el.idAdd.addEventListener('click', registerFace);
+  el.idClear.addEventListener('click', async function () {
+    if (!state.fid) return;
+    await state.fid.clearAll();
+    state.lastIdentity = null;
+    state.idHist = { name: null, streak: 0 };
+    renderIdList();
+    idMsg('اتمسحت كل الوشوش المسجّلة من الجهاز.');
+  });
+
   /* ---------- بدء ---------- */
+  el.idPanel.hidden = !el.optFaceHand.checked;
+  if (el.optFaceHand.checked) initFaceId();
   buildTracker();
   loadModel();
 
