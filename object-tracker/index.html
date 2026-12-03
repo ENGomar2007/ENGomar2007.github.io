@@ -296,8 +296,8 @@ input[type="range"] {
         <select id="mode" style="flex:1;padding:8px;border-radius:8px">
           <option value="lite" selected>خفيف جدًا (الافتراضي، حوالي 5 ميجا)</option>
           <option value="fast">سريع TensorFlow.js (حوالي 19 ميجا)</option>
-          <option value="balanced">متوازن (بيشوف الأبعد، أول تحميل أبطأ)</option>
-          <option value="max">أقصى دقة (للأجسام البعيدة جدًا)</option>
+          <option value="balanced">متوازن (للكمبيوتر، تقيل على الموبايل)</option>
+          <option value="max">أقصى دقة (للكمبيوتر بس، بيعلّق الموبايل)</option>
         </select>
       </label>
 
@@ -1560,6 +1560,22 @@ window.LABELS_AR = {
   detectCanvas.height = DETECT_SIZE;
   const dctx = detectCanvas.getContext('2d', { willReadFrequently: true });
 
+  /* نسخة مصغّرة من الفيديو (أطول ضلع 480) بتتحط مرة واحدة لكل دورة وتتبعت للموديلات.
+     قبل كده كل موديل كان بياخد فريم 720p كامل وبيرفعه للكارت لوحده (3 مرات في الدورة)، ودي كانت
+     أكبر سبب في التعليق على الموبايل. الإحداثيات بتتحوّل لمقاس الفيديو الأصلي بعد كده. */
+  const SMALL_MAX = 480;
+  const smallCanvas = document.createElement('canvas');
+  const sctx = smallCanvas.getContext('2d');
+  function smallFrame(src) {
+    const vw = src.videoWidth || 0, vh = src.videoHeight || 0;
+    if (!vw || !vh || Math.max(vw, vh) <= SMALL_MAX) return { node: src, k: 1 };
+    const k = SMALL_MAX / Math.max(vw, vh);
+    const w = Math.round(vw * k), h = Math.round(vh * k);
+    if (smallCanvas.width !== w || smallCanvas.height !== h) { smallCanvas.width = w; smallCanvas.height = h; }
+    sctx.drawImage(src, 0, 0, w, h);
+    return { node: smallCanvas, k: k };
+  }
+
   const state = {
     model: null,
     tracker: null,
@@ -1580,6 +1596,8 @@ window.LABELS_AR = {
     fh: null,
     fhBusy: false,
     lastFh: 0,
+    lastFaceAt: 0,
+    fhEvery: 250,
     face: null,
     hands: null,        // ممكن تبقى إيد واحدة أو إيدين
     twoHand: null,      // قلب أو X لما يبقى فيه إيدين
@@ -1900,14 +1918,25 @@ window.LABELS_AR = {
     });
 
     state.fhBusy = true;
+    const fhT0 = performance.now();
     try {
       await state.fh.setMode(state.kind === 'image' ? 'IMAGE' : 'VIDEO');
-      const res = await state.fh.detect(state.source, { face: bigPerson, hands: true });
+      /* الوش تقيل (468 نقطة + 52 تعبير) فبنشغّله مرة كل ~1.2 ثانية، واليد خفيفة فبتتشغّل أكتر.
+         في الصورة الثابتة بنحلّل كل حاجة مرة واحدة. */
+      const now = performance.now();
+      const faceDue = bigPerson && (state.kind === 'image' || now - state.lastFaceAt > FACE_EVERY_MS);
+      if (faceDue) state.lastFaceAt = now;
+      const sf = state.kind === 'video' ? smallFrame(state.source) : { node: state.source, k: 1 };
+      const res = await state.fh.detect(sf.node, { face: faceDue, hands: true });
 
       /* الوش: بنحلّله بس لو واخد جزء معقول من الصورة (قريب) */
-      const fb = res.face && res.face.box;
-      state.face = (fb && fb.h > 0.15) ? res.face : null;
-      if (state.face) await identifyFace(state.face, performance.now());
+      if (faceDue) {
+        const fb = res.face && res.face.box;
+        state.face = (fb && fb.h > 0.15) ? res.face : null;
+        if (state.face) await identifyFace(state.face, performance.now());
+      } else if (!bigPerson) {
+        state.face = null;
+      }
 
       /* الإيد: بنشيل اللي صغيرة أوي */
       const hands = (res.hands || []).filter(function (h) { return h.size > 0.05; });
@@ -1921,6 +1950,10 @@ window.LABELS_AR = {
       console.warn('face/hand', err);
     } finally {
       state.fhBusy = false;
+      /* بنقيس الدورة ونسيب وقت راحة بعدها (3 أضعاف زمنها) عشان الصفحة ما تتجمّدش.
+         لو مفيش إيد في الصورة بنهدّي أكتر لأن البحث عن إيد جديدة هو التقيل. */
+      const cost = performance.now() - fhT0;
+      state.fhEvery = Math.min(2000, Math.max(state.hands ? 250 : 800, cost * 3));
     }
   }
 
@@ -1930,6 +1963,7 @@ window.LABELS_AR = {
      ============================================================ */
   /* إيماءة الإيدين لازم تثبت 5 فريمات ورا بعض في الفيديو (الصورة الواحدة بتتحسب علطول) */
   const TWO_HAND_HOLD = 5;
+  const FACE_EVERY_MS = 1200;
   function holdTwoHand(raw) {
     const h = state.twoHold || (state.twoHold = { label: null, streak: 0 });
     if (!raw) { h.label = null; h.streak = 0; return null; }
@@ -2016,7 +2050,7 @@ window.LABELS_AR = {
     if (!detectorReady() || !state.source || state.busy) return;
 
     if (el.optFaceHand.checked && state.fh && state.fh.ready && !state.busy && !state.fhBusy) {
-      if (ts - state.lastFh > 500) {
+      if (ts - state.lastFh > (state.fhEvery || 250)) {
         state.lastFh = ts;
         runFaceHand();
       }
@@ -2049,7 +2083,13 @@ window.LABELS_AR = {
       let boxes;
 
       if (state.detectorKind === 'lite') {
-        boxes = await state.lite.detect(state.source, maxBoxes, minScore);
+        if (state.kind === 'video') {
+          const sf = smallFrame(state.source);
+          boxes = await state.lite.detect(sf.node, maxBoxes, minScore);
+          if (sf.k !== 1) boxes.forEach(function (b) { b.bbox = b.bbox.map(function (v) { return v / sf.k; }); });
+        } else {
+          boxes = await state.lite.detect(state.source, maxBoxes, minScore);
+        }
       } else if (state.detectorKind === 'yolo' && state.yolo && state.yolo.ready) {
         boxes = await state.yolo.detect(state.source, maxBoxes, minScore);
       } else {
@@ -2095,8 +2135,10 @@ window.LABELS_AR = {
       state.passMs = dt;
       /* في الوضع المتوازن بنبطّأ الكشف شوية عشان البطارية،
          وفي وضع أقصى دقة بنسيب الجهاز يجري على قد ما يقدر. */
-      const floor = (state.mode === 'balanced') ? 500 : 150;
-      state.adaptiveEvery = Math.min(1500, Math.max(floor, dt * 4));
+      /* الوضع الخفيف (CPU) بيتقفل على الموبايل لو شغّلناه كتير: نسيب 5 أضعاف زمنه راحة (والتتبّع بيكمّل بالتوقّع بين الكشفين) */
+      const floor = (state.mode === 'balanced') ? 500 : (state.mode === 'lite' ? 300 : 150);
+      const gap = (state.mode === 'lite') ? 5 : 4;
+      state.adaptiveEvery = Math.min(1500, Math.max(floor, dt * gap));
       const inst = 1000 / Math.max(dt, state.adaptiveEvery);
       state.fps = state.fps ? state.fps * 0.8 + inst * 0.2 : inst;
       updateStats(tracks.length);
@@ -2357,8 +2399,8 @@ window.LABELS_AR = {
         audio: false,
         video: {
           facingMode: { ideal: state.facing },   // الخلفية افتراضيًا، الأمامية لو اتقلبت
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
+          width: { ideal: 640 },
+          height: { ideal: 480 }
         }
       });
       state.stream = stream;
@@ -2508,6 +2550,11 @@ window.LABELS_AR = {
   if (el.mode) el.mode.addEventListener('change', function () {
     setMode(el.mode.value).then(function () {
       if (state.source) { state.imageDone = false; state.lastDetect = 0; }
+      /* وضعي المتوازن وأقصى دقة بياخدوا حوالي ثانية وكسر للفريم على معالج موبايل وبيجمّدوا الصفحة */
+      const heavy = el.mode.value === 'balanced' || el.mode.value === 'max';
+      if (heavy && (navigator.maxTouchPoints > 0 || window.innerWidth < 900)) {
+        showHint('الوضع ده تقيل ومناسب للكمبيوتر. على الموبايل ممكن يعلّق الصفحة، الأفضل ترجع للوضع الخفيف.');
+      }
     });
   });
 
