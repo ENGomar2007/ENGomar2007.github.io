@@ -241,6 +241,7 @@ input[type="range"] {
 .faceid-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; margin-bottom: 4px; background: var(--panel-2); border-radius: 8px; }
 .faceid-list button { padding: 4px 10px; }
 
+
 </style>
 </head>
 <body>
@@ -442,6 +443,7 @@ window.LABELS_AR = {
   'hair drier': 'سيشوار',
   toothbrush: 'فرشاة سنان'
 };
+
 
 </script>
 <script>
@@ -654,6 +656,7 @@ window.LABELS_AR = {
   global.iou = iou;
 })(typeof window !== 'undefined' ? window : globalThis);
 
+
 </script>
 <script>
 /* ============================================================
@@ -826,29 +829,63 @@ window.LABELS_AR = {
   /* ============================================================
      إيماءتين بإيدين: قلب و X
      ------------------------------------------------------------
-     قواعد هندسية تقريبية على الإيدين الاتنين مع بعض.
+     مسافات بس (مفيش اتجاه "فوق/تحت") فبتشتغل مهما كانت اليد مايلة.
+     كل المسافات بتتقسم على مقاس اليد. الإحداثيات بتتحوّل لبكسل
+     (x * عرض/ارتفاع) عشان الصورة العريضة ما تشوّهش المسافات.
+     الحدود اتقاسَت من صور حقيقية (tools/gesture-eval).
      ============================================================ */
-  function twoHandGesture(a, b) {
-    if (!a || !b) return null;
-    const scale = (handScale(a) + handScale(b)) / 2;
+  const TH = { heartT: 1.1, heartI: 0.8, heartWrist: 1.6, heartAxis: 35, sizeRatio: 1.6,
+               armBack: 4.0, xLo: 45, xHi: 125, xWrist: 3.3 };
 
-    const wristDist = dist(a[0], b[0]) / scale;
-    const tipDist = dist(a[8], b[8]) / scale;
-    const thumbDist = dist(a[4], b[4]) / scale;
-    const fa = fingersOf(a), fb = fingersOf(b);
+  function toPx(lm, aspect) {
+    const o = new Array(lm.length);
+    for (let i = 0; i < lm.length; i++) o[i] = { x: lm[i].x * aspect, y: lm[i].y };
+    return o;
+  }
+  function d2(p, q) { return Math.hypot(p.x - q.x, p.y - q.y); }
+  function cross3(a, b, c) { return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x); }
+  function segCross(p, q, r, s) {
+    return cross3(r, s, p) * cross3(r, s, q) < 0 && cross3(p, q, r) * cross3(p, q, s) < 0;
+  }
+  function angBetween(v, u) {
+    const c = (v.x * u.x + v.y * u.y) / ((Math.hypot(v.x, v.y) * Math.hypot(u.x, u.y)) || 1e-9);
+    return Math.acos(Math.max(-1, Math.min(1, c))) * 180 / Math.PI;
+  }
+  /* الدراع: من مكان الكوع التقريبي (وراء المعصم بامتداد اليد) لحد طرف الوسطى */
+  function armSeg(h) {
+    const w = h[0], m = h[9];
+    return [{ x: w.x + (w.x - m.x) * TH.armBack, y: w.y + (w.y - m.y) * TH.armBack }, h[12]];
+  }
+  function vec(s) { return { x: s[1].x - s[0].x, y: s[1].y - s[0].y }; }
 
-    /* القلب: الإبهامين لامسين بعض تحت، والسبابتين قريبين فوق */
-    if (fa.index && fb.index && thumbDist < 1.2 && tipDist < 1.6 && wristDist < 3.2 &&
-        a[8].y < a[0].y && b[8].y < b[0].y) {
-      return { label: 'قلب', emoji: '❤️', score: 1 / (1 + thumbDist) };
+  function twoHandGesture(la, lb, aspect) {
+    if (!la || !lb) return null;
+    aspect = aspect || 1;
+    const a = toPx(la, aspect), b = toPx(lb, aspect);
+    const sa = d2(a[0], a[9]) || 1e-4, sb = d2(b[0], b[9]) || 1e-4;
+    const s = (sa + sb) / 2;
+    const ratio = Math.max(sa, sb) / Math.min(sa, sb);
+    const wrist = d2(a[0], b[0]) / s;
+
+    /* القلب: الإبهامين لامسين بعض والسبابتين لامسين بعض، والمعصمين
+       متباعدين (عكس التصفيق/الدعاء)، واليدين مش متوازيتين (عكس الكتابة) */
+    const dT = d2(a[4], b[4]) / s, dI = d2(a[8], b[8]) / s;
+    const axis = angBetween({ x: a[9].x - a[0].x, y: a[9].y - a[0].y },
+                            { x: b[9].x - b[0].x, y: b[9].y - b[0].y });
+    if (dT < TH.heartT && dI < TH.heartI && wrist > TH.heartWrist &&
+        ratio < TH.sizeRatio && axis > TH.heartAxis) {
+      return { label: 'قلب', emoji: '❤️', score: 1 / (1 + dT + dI) };
     }
 
-    /* X: المعصمين قريبين من بعض والسبابتين عدّوا الناحية التانية */
-    if (wristDist < 1.6) {
-      const crossed = (a[8].x - b[0].x) * (b[8].x - a[0].x) < 0;
-      if (crossed && tipDist > 0.6) return { label: 'إشارة X', emoji: '❌', score: 1 / (1 + wristDist) };
+    /* X: الدراعين بيتقاطعوا فعلاً (مقطع من الكوع للصوابع لكل يد)
+       بزاوية معقولة، والمعصمين مش بعيدين عن بعض */
+    const A = armSeg(a), B = armSeg(b);
+    if (segCross(A[0], A[1], B[0], B[1])) {
+      const ang = angBetween(vec(A), vec(B));
+      if (ang > TH.xLo && ang < TH.xHi && wrist < TH.xWrist) {
+        return { label: 'إشارة X', emoji: '❌', score: 1 / (1 + wrist) };
+      }
     }
-
     return null;
   }
 
@@ -891,7 +928,9 @@ window.LABELS_AR = {
           return vision.HandLandmarker.createFromOptions(fileset, {
             baseOptions: { modelAssetPath: HAND_MODEL, delegate: delegate },
             runningMode: 'VIDEO',
-            numHands: 2
+            numHands: 2,
+            minHandDetectionConfidence: 0.25,
+            minHandPresenceConfidence: 0.25
           });
         }
 
@@ -954,7 +993,9 @@ window.LABELS_AR = {
           }
           out.hands = hands;
           if (hands.length >= 2) {
-            out.twoHand = twoHandGesture(hands[0].landmarks, hands[1].landmarks);
+            const sw = source.videoWidth || source.naturalWidth || source.width || 1;
+            const sh = source.videoHeight || source.naturalHeight || source.height || 1;
+            out.twoHand = twoHandGesture(hands[0].landmarks, hands[1].landmarks, sw / sh);
           }
         }
       }
@@ -964,8 +1005,10 @@ window.LABELS_AR = {
 
   global.FaceHand = FaceHand;
   global.HAND_EDGES = HAND_EDGES;
+  global.twoHandGesture = twoHandGesture;
   global.AR_DIGITS = AR_DIGITS;
 })(typeof window !== 'undefined' ? window : globalThis);
+
 
 </script>
 <script>
@@ -1021,6 +1064,7 @@ window.LABELS_AR = {
   }
   global.MpDetector = MpDetector;
 })(typeof window !== 'undefined' ? window : globalThis);
+
 
 </script>
 <script>
@@ -1196,6 +1240,7 @@ window.LABELS_AR = {
   global.YoloDetector = YoloDetector;
   global.COCO_CLASSES = COCO;
 })(typeof window !== 'undefined' ? window : globalThis);
+
 
 </script>
 <script>
@@ -1429,6 +1474,7 @@ window.LABELS_AR = {
 
   global.FaceID = FaceID;
 })(typeof window !== 'undefined' ? window : globalThis);
+
 
 </script>
 <script>
@@ -1866,7 +1912,7 @@ window.LABELS_AR = {
       /* الإيد: بنشيل اللي صغيرة أوي */
       const hands = (res.hands || []).filter(function (h) { return h.size > 0.05; });
       state.hands = hands.length ? hands : null;
-      state.twoHand = (hands.length >= 2) ? res.twoHand : null;
+      state.twoHand = holdTwoHand((hands.length >= 2) ? res.twoHand : null);
 
       smoothGestures();
       updateReadout();
@@ -1882,6 +1928,16 @@ window.LABELS_AR = {
      تنعيم الإيماءات: الاسم ما يظهرش غير لما يتكرر كذا مرة ورا بعض،
      عشان ما يرفّشش بين إيماءة والتانية.
      ============================================================ */
+  /* إيماءة الإيدين لازم تثبت 5 فريمات ورا بعض في الفيديو (الصورة الواحدة بتتحسب علطول) */
+  const TWO_HAND_HOLD = 5;
+  function holdTwoHand(raw) {
+    const h = state.twoHold || (state.twoHold = { label: null, streak: 0 });
+    if (!raw) { h.label = null; h.streak = 0; return null; }
+    if (h.label === raw.label) h.streak += 1; else { h.label = raw.label; h.streak = 1; }
+    if (state.kind === 'image') return raw;
+    return h.streak >= TWO_HAND_HOLD ? raw : null;
+  }
+
   const NEED_STREAK = 3;   // كام مرة ورا بعض قبل ما نعرض الاسم
 
   function smoothGestures() {
@@ -2346,6 +2402,7 @@ window.LABELS_AR = {
     state.hands = null;
     state.twoHand = null;
     state.handSmooth = [];
+    state.twoHold = null;
     if (el.optFaceHand.checked) ensureFaceHand();
     /* الصورة الثابتة بتتكشف مرة واحدة، فمفيش فرصة تانية نتأكد فيها —
        فبنقبل الكشف من أول مرة فيها. الفيديو محتاج مرتين عشان نتأكد. */
@@ -2417,6 +2474,7 @@ window.LABELS_AR = {
     state.hands = null;
     state.twoHand = null;
     state.handSmooth = [];
+    state.twoHold = null;
     if (el.fhReadout) { el.fhReadout.hidden = true; el.fhReadout.innerHTML = ''; }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, el.overlay.width, el.overlay.height);
@@ -2468,6 +2526,7 @@ window.LABELS_AR = {
       state.hands = null;
       state.twoHand = null;
       state.handSmooth = [];
+    state.twoHold = null;
       updateReadout();
       setFhState('متوقف');
       if (state.lastTracks) draw(state.lastTracks);
@@ -2539,3 +2598,4 @@ window.LABELS_AR = {
 </script>
 </body>
 </html>
+
